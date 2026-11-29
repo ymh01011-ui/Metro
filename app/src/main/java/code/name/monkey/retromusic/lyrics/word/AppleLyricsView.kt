@@ -128,6 +128,12 @@ class AppleLyricsView @JvmOverloads constructor(
     private var manual = false
     private var manualScroll = 0f
 
+    // Scrolling: one spring for the whole view. When the target line changes, the distance is
+    // added to [lag] (the view has not moved yet) and the spring pulls the lag back to zero.
+    // Because the speed is kept, lines that follow each other quickly flow into one motion
+    private var lag = 0f
+    private var lagVelocity = 0f
+
     // Interlude dots: three dots shown above the next line while nobody is singing
     private var dotsRowShown = -1
     private var dotsAmount = 0f
@@ -255,46 +261,6 @@ class AppleLyricsView @JvmOverloads constructor(
         var activation = 0f
         var scale = 1f
         var dim = 0.33f
-        val layers = ArrayList<Layer>()
-
-        fun offset(now: Long): Float {
-            var sum = 0f
-            val iterator = layers.iterator()
-            while (iterator.hasNext()) {
-                val layer = iterator.next()
-                val progress = ScrollSpring.value((now - layer.startedAt - layer.delayMs).toFloat())
-                if (progress >= 1f) iterator.remove() else sum += layer.distance * (1f - progress)
-            }
-            return sum
-        }
-    }
-
-    /** A scroll step that is still on its way. Steps add up, so retargeting stays smooth. */
-    private class Layer(val distance: Float, val startedAt: Long, val delayMs: Long)
-
-    /**
-     * The line-scroll spring of Apple Music-like Lyrics (AMLL): mass 1, damping 15, stiffness 100,
-     * which is a damping ratio of 0.75 and about 3% overshoot. Apple Music itself was measured
-     * at a damping ratio of 0.75-0.85 for the full-screen player.
-     */
-    private object ScrollSpring {
-        private const val MASS = 1.0
-        private const val DAMPING = 15.0
-        private const val STIFFNESS = 100.0
-        private const val DONE_MS = 1300f
-        private val omega = sqrt(STIFFNESS / MASS)
-        private val zeta = DAMPING / (2.0 * sqrt(STIFFNESS * MASS))
-        private val damped = omega * sqrt(1.0 - zeta * zeta)
-        private val k = zeta / sqrt(1.0 - zeta * zeta)
-
-        /** 0 -> 1 progress of a spring that starts at rest; it overshoots 1 a little. */
-        fun value(ms: Float): Float {
-            if (ms <= 0f) return 0f
-            if (ms >= DONE_MS) return 1f
-            val t = ms / 1000.0
-            val decay = exp(-zeta * omega * t)
-            return (1.0 - decay * (cos(damped * t) + k * kotlin.math.sin(damped * t))).toFloat()
-        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -306,6 +272,8 @@ class AppleLyricsView @JvmOverloads constructor(
         targetIndex = -1
         dotsRowShown = -1
         dotsAmount = 0f
+        lag = 0f
+        lagVelocity = 0f
         snapNext = true
         invalidate()
     }
@@ -605,7 +573,7 @@ class AppleLyricsView @JvmOverloads constructor(
             intensity = (seconds - 1f).coerceIn(0f, 1f),
             glow = 0.8f * ((partSeconds - 0.8f) / 0.4f).coerceIn(0f, 1f),
             spread = (index - middle) / max(1f, middle),
-            glowStartMs = partStart,
+            glowStartMs = partStart + ((indexInPart + 1) * partDelay * 1000f).toLong(),
             glowSpanMs = max(
                 1f,
                 2000f * partSeconds / countInPart + 2000f * min(3f, partSeconds)
@@ -669,7 +637,7 @@ class AppleLyricsView @JvmOverloads constructor(
             if (now < due) break
             // A line that starts while the current one is still being sung does not scroll;
             // the view moves on when the line after that starts
-            if (!heldBack && start < rows[index].line.endMs - OVERLAP_TOLERANCE_MS) {
+            if (!heldBack && start < rows[index].line.endMs) {
                 heldBack = true
             } else {
                 index = i
@@ -727,7 +695,7 @@ class AppleLyricsView @JvmOverloads constructor(
 
     private fun drawInterludeDots(canvas: Canvas, now: Long, resting: Float) {
         val row = rows[dotsRowShown]
-        val rowTop = tops[dotsRowShown] - if (manual) manualScroll else resting - row.offset(now)
+        val rowTop = tops[dotsRowShown] - if (manual) manualScroll else resting - lag
         val radius = emSize * DOT_RADIUS_EM
         val centerY = rowTop - dotsSpace() * dotsAmount + radius
         val span = (dotsTo - dotsFrom).toFloat()
@@ -760,24 +728,39 @@ class AppleLyricsView @JvmOverloads constructor(
         canvas.restore()
     }
 
+    /** The AMLL spring (mass 1, damping 15, stiffness 100), stepped in small slices. */
+    private fun stepScroll(elapsedMs: Float) {
+        if (lag == 0f && lagVelocity == 0f) return
+        var remaining = elapsedMs / 1000f
+        while (remaining > 0f) {
+            val dt = min(remaining, SCROLL_STEP_SEC)
+            lagVelocity += (-SCROLL_STIFFNESS * lag - SCROLL_DAMPING * lagVelocity) * dt
+            lag += lagVelocity * dt
+            remaining -= dt
+        }
+        if (abs(lag) < 0.05f && abs(lagVelocity) < 1f) {
+            lag = 0f
+            lagVelocity = 0f
+        }
+    }
+
     private fun moveTarget(index: Int, now: Long, jumped: Boolean) {
         if (index == targetIndex) return
         val old = targetIndex
         targetIndex = index
         if (manual) return
         if (old < 0 || snapNext) {
-            rows.forEach { it.layers.clear() }
+            lag = 0f
+            lagVelocity = 0f
             return
         }
         val distance = restingScroll(index) - restingScroll(old)
         if (abs(distance) > height * 2f) {
-            rows.forEach { it.layers.clear() }
+            lag = 0f
+            lagVelocity = 0f
             return
         }
-        // All lines move together, with no delay between them
-        for (i in rows.indices) {
-            rows[i].layers.add(Layer(distance, now, 0L))
-        }
+        lag += distance
     }
 
     /** Leaves manual scrolling and glides back to the current line. */
@@ -787,10 +770,8 @@ class AppleLyricsView @JvmOverloads constructor(
         scroller.forceFinished(true)
         if (targetIndex !in rows.indices) return
         val distance = restingScroll(targetIndex) - manualScroll
-        rows.forEach {
-            it.layers.clear()
-            it.layers.add(Layer(distance, now, 0L))
-        }
+        lag = distance
+        lagVelocity = 0f
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -814,6 +795,7 @@ class AppleLyricsView @JvmOverloads constructor(
         val playing = isPlayingProvider?.invoke() == true
         val jumped = updateClock(elapsed, playing)
         val time = position.toLong()
+        stepScroll(elapsed)
 
         var settling = false
         val snap = snapNext
@@ -886,11 +868,10 @@ class AppleLyricsView @JvmOverloads constructor(
         val resting = restingScroll(targetIndex)
         for (i in rows.indices) {
             val row = rows[i]
-            val offset = row.offset(now)
-            if (row.layers.isNotEmpty()) settling = true
-            val rawTop = tops[i] - if (manual) manualScroll else resting - offset
+            if (lag != 0f) settling = true
+            val rawTop = tops[i] - if (manual) manualScroll else resting - lag
             // At rest, lines sit on whole pixels so that they are as sharp as plain text
-            val top = if (!manual && row.layers.isEmpty()) round(rawTop) else rawTop
+            val top = if (!manual && lag == 0f) round(rawTop) else rawTop
             val bottom = (tops.getOrNull(i + 1) ?: (tops[i] + height.toFloat())) - tops[i] + top
             if (bottom < -emSize || top > height + emSize) continue
             drawRow(canvas, row, top, position)
@@ -1090,10 +1071,7 @@ class AppleLyricsView @JvmOverloads constructor(
                 if (glow > 0.01f && halo != null) {
                     bitmapPaint.shader = null
                     bitmapPaint.color = withAlpha(glow * HALO_STRENGTH)
-                    canvas.save()
-                    canvas.scale(HALO_DOWNSCALE, HALO_DOWNSCALE)
                     canvas.drawBitmap(halo, 0f, 0f, bitmapPaint)
-                    canvas.restore()
                 }
                 if (isLit) {
                     bitmapPaint.shader = null
@@ -1214,24 +1192,12 @@ class AppleLyricsView @JvmOverloads constructor(
             // A very tight, faint halo for the letters that swell
             var halo: Bitmap? = null
             if ((piece.emphasis?.glow ?: 0f) > 0.01f) {
-                // A soft halo does not need the full resolution, and blurring a small bitmap
-                // is much cheaper: this runs on the UI thread, while the view scrolls
-                val down = HALO_DOWNSCALE
-                val fullSize = p.textSize
-                p.textSize = fullSize / down
                 p.maskFilter = BlurMaskFilter(
-                    max(1f, GLOW_RADIUS_EM * emSize * scale / down), BlurMaskFilter.Blur.NORMAL
+                    max(1f, GLOW_RADIUS_EM * emSize * scale), BlurMaskFilter.Blur.NORMAL
                 )
-                halo = Bitmap.createBitmap(
-                    max(1, ceil(width / down).toInt()),
-                    max(1, ceil(height / down).toInt()),
-                    Bitmap.Config.ALPHA_8
-                )
-                Canvas(halo).drawText(
-                    text, piece.start, piece.end, textX / down, textY / down, p
-                )
+                halo = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8)
+                Canvas(halo).drawText(text, piece.start, piece.end, textX, textY, p)
                 p.maskFilter = null
-                p.textSize = fullSize
             }
 
             piece.glowMask = halo
@@ -1371,10 +1337,10 @@ class AppleLyricsView @JvmOverloads constructor(
     private fun startManual() {
         if (manual || targetIndex !in rows.indices) return
         // Start from where the current line is on screen right now
-        manualScroll = restingScroll(targetIndex) -
-                rows[targetIndex].offset(SystemClock.uptimeMillis())
+        manualScroll = restingScroll(targetIndex) - lag
         manual = true
-        rows.forEach { it.layers.clear() }
+        lag = 0f
+        lagVelocity = 0f
     }
 
     private fun clampScroll(value: Float): Float =
@@ -1382,10 +1348,8 @@ class AppleLyricsView @JvmOverloads constructor(
 
     private fun rowAt(y: Float): Row? {
         if (targetIndex !in rows.indices) return null
-        val now = SystemClock.uptimeMillis()
         for (i in rows.indices) {
-            val scroll =
-                if (manual) manualScroll else restingScroll(targetIndex) - rows[i].offset(now)
+            val scroll = if (manual) manualScroll else restingScroll(targetIndex) - lag
             val top = tops[i] - scroll
             val bottom = top + rows[i].main.layout.height + emSize * ROW_GAP_EM
             if (y >= top - emSize * 0.3f && y < bottom) return rows[i]
@@ -1447,6 +1411,9 @@ class AppleLyricsView @JvmOverloads constructor(
         const val DOT_BREATH = 0.1f // how much the group grows and shrinks
         const val DOT_BREATH_MS = 4500.0 // one breath
         const val DOT_CLOSE_MS = 600f // the dots shrink away over this long at the end
+        const val SCROLL_STIFFNESS = 100f // AMLL's line spring: mass 1, stiffness 100, damping 15
+        const val SCROLL_DAMPING = 15f
+        const val SCROLL_STEP_SEC = 1f / 240f
         const val LEAD_GROW_EM = 1.5f
         const val ACTIVE_SIZE_RATIO = 31f / 30f // the line being sung is a little larger
         const val MIN_WORD_MS = 100L
@@ -1468,9 +1435,7 @@ class AppleLyricsView @JvmOverloads constructor(
         const val MASKS_PER_FRAME = 3
         const val MASK_PAD_EM = 0.3f
         const val GLOW_RADIUS_EM = 0.2f // how far the halo reaches (measured on the reference)
-        const val OVERLAP_TOLERANCE_MS = 600L // lines overlapping less than this still scroll
-        const val HALO_DOWNSCALE = 4f // the halo is made at 1/4 of the size and drawn enlarged
-        const val HALO_STRENGTH = 0.55f // halo opacity: about 44% at most
+        const val HALO_STRENGTH = 0.6f // halo opacity: about 48% at most
         const val MAX_MASK_PIXELS = 1_000_000L
     }
 }
