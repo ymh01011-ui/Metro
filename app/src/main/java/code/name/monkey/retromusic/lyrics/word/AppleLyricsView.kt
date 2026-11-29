@@ -211,7 +211,9 @@ class AppleLyricsView @JvmOverloads constructor(
         val spread: Float,
         /** The glow has its own clock: the part of the word the letter is in. */
         val glowStartMs: Long,
-        val glowSpanMs: Float
+        val glowSpanMs: Float,
+        /** How strong the halo is: longer words glow more. */
+        val halo: Float
     )
 
     /** Text drawn in one call: a syllable, a joined-script word, or one emphasised letter. */
@@ -577,7 +579,12 @@ class AppleLyricsView @JvmOverloads constructor(
             glowSpanMs = max(
                 1f,
                 2000f * partSeconds / countInPart + 2000f * min(3f, partSeconds)
-            )
+            ),
+            halo = when {
+                partSeconds > HALO_LONG_SEC -> HALO_STRENGTH_LONG
+                partSeconds > HALO_MEDIUM_SEC -> HALO_STRENGTH_MEDIUM
+                else -> HALO_STRENGTH
+            }
         )
     }
 
@@ -1070,7 +1077,7 @@ class AppleLyricsView @JvmOverloads constructor(
                 val halo = piece.glowMask
                 if (glow > 0.01f && halo != null) {
                     bitmapPaint.shader = null
-                    bitmapPaint.color = withAlpha(glow * HALO_STRENGTH)
+                    bitmapPaint.color = withAlpha(glow * (piece.emphasis?.halo ?: HALO_STRENGTH))
                     canvas.drawBitmap(halo, 0f, 0f, bitmapPaint)
                 }
                 if (isLit) {
@@ -1411,8 +1418,8 @@ class AppleLyricsView @JvmOverloads constructor(
         const val DOT_BREATH = 0.1f // how much the group grows and shrinks
         const val DOT_BREATH_MS = 4500.0 // one breath
         const val DOT_CLOSE_MS = 600f // the dots shrink away over this long at the end
-        const val SCROLL_STIFFNESS = 100f // AMLL's line spring: mass 1, stiffness 100, damping 15
-        const val SCROLL_DAMPING = 15f
+        const val SCROLL_STIFFNESS = 100f // AMLL's line spring has damping 15 and overshoots a little
+        const val SCROLL_DAMPING = 20f // critically damped: the view stops without going past the line
         const val SCROLL_STEP_SEC = 1f / 240f
         const val LEAD_GROW_EM = 1.5f
         const val ACTIVE_SIZE_RATIO = 31f / 30f // the line being sung is a little larger
@@ -1435,7 +1442,11 @@ class AppleLyricsView @JvmOverloads constructor(
         const val MASKS_PER_FRAME = 3
         const val MASK_PAD_EM = 0.3f
         const val GLOW_RADIUS_EM = 0.2f // how far the halo reaches (measured on the reference)
-        const val HALO_STRENGTH = 0.6f // halo opacity: about 48% at most
+        const val HALO_STRENGTH = 0.45f // halo opacity for a word of 1.5 seconds or less
+        const val HALO_STRENGTH_MEDIUM = 0.52f // for a word of more than 1.5 seconds
+        const val HALO_STRENGTH_LONG = 0.6f // for a word of more than 2 seconds
+        const val HALO_MEDIUM_SEC = 1.5f
+        const val HALO_LONG_SEC = 2f
         const val MAX_MASK_PIXELS = 1_000_000L
     }
 }
