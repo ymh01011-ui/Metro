@@ -605,7 +605,7 @@ class AppleLyricsView @JvmOverloads constructor(
             intensity = (seconds - 1f).coerceIn(0f, 1f),
             glow = 0.8f * ((partSeconds - 0.8f) / 0.4f).coerceIn(0f, 1f),
             spread = (index - middle) / max(1f, middle),
-            glowStartMs = partStart + ((indexInPart + 1) * partDelay * 1000f).toLong(),
+            glowStartMs = partStart,
             glowSpanMs = max(
                 1f,
                 2000f * partSeconds / countInPart + 2000f * min(3f, partSeconds)
@@ -669,7 +669,7 @@ class AppleLyricsView @JvmOverloads constructor(
             if (now < due) break
             // A line that starts while the current one is still being sung does not scroll;
             // the view moves on when the line after that starts
-            if (!heldBack && start < rows[index].line.endMs) {
+            if (!heldBack && start < rows[index].line.endMs - OVERLAP_TOLERANCE_MS) {
                 heldBack = true
             } else {
                 index = i
@@ -1090,7 +1090,10 @@ class AppleLyricsView @JvmOverloads constructor(
                 if (glow > 0.01f && halo != null) {
                     bitmapPaint.shader = null
                     bitmapPaint.color = withAlpha(glow * HALO_STRENGTH)
+                    canvas.save()
+                    canvas.scale(HALO_DOWNSCALE, HALO_DOWNSCALE)
                     canvas.drawBitmap(halo, 0f, 0f, bitmapPaint)
+                    canvas.restore()
                 }
                 if (isLit) {
                     bitmapPaint.shader = null
@@ -1211,12 +1214,24 @@ class AppleLyricsView @JvmOverloads constructor(
             // A very tight, faint halo for the letters that swell
             var halo: Bitmap? = null
             if ((piece.emphasis?.glow ?: 0f) > 0.01f) {
+                // A soft halo does not need the full resolution, and blurring a small bitmap
+                // is much cheaper: this runs on the UI thread, while the view scrolls
+                val down = HALO_DOWNSCALE
+                val fullSize = p.textSize
+                p.textSize = fullSize / down
                 p.maskFilter = BlurMaskFilter(
-                    max(1f, GLOW_RADIUS_EM * emSize * scale), BlurMaskFilter.Blur.NORMAL
+                    max(1f, GLOW_RADIUS_EM * emSize * scale / down), BlurMaskFilter.Blur.NORMAL
                 )
-                halo = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8)
-                Canvas(halo).drawText(text, piece.start, piece.end, textX, textY, p)
+                halo = Bitmap.createBitmap(
+                    max(1, ceil(width / down).toInt()),
+                    max(1, ceil(height / down).toInt()),
+                    Bitmap.Config.ALPHA_8
+                )
+                Canvas(halo).drawText(
+                    text, piece.start, piece.end, textX / down, textY / down, p
+                )
                 p.maskFilter = null
+                p.textSize = fullSize
             }
 
             piece.glowMask = halo
@@ -1453,7 +1468,9 @@ class AppleLyricsView @JvmOverloads constructor(
         const val MASKS_PER_FRAME = 3
         const val MASK_PAD_EM = 0.3f
         const val GLOW_RADIUS_EM = 0.2f // how far the halo reaches (measured on the reference)
-        const val HALO_STRENGTH = 0.45f // halo opacity: about 36% at most (0.22 was the faint reference)
+        const val OVERLAP_TOLERANCE_MS = 600L // lines overlapping less than this still scroll
+        const val HALO_DOWNSCALE = 4f // the halo is made at 1/4 of the size and drawn enlarged
+        const val HALO_STRENGTH = 0.55f // halo opacity: about 44% at most
         const val MAX_MASK_PIXELS = 1_000_000L
     }
 }
