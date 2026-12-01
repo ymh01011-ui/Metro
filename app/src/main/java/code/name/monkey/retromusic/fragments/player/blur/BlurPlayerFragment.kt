@@ -357,7 +357,8 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     // ---- Lyrics ---------------------------------------------------------------------------
     private var lyricsConfigured = false
     private var lyricsLoadJob: Job? = null
-    private var lyricsLoadedSongId = -1L
+    private var lyricsLoadedSongId = -1L // song whose lyrics are on the view
+    private var lyricsLoadingSongId = -1L // song whose lyrics are being read
 
     private fun prepareLyricsView(v: AppleLyricsView) {
         if (lyricsConfigured) return
@@ -373,21 +374,33 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         }
     }
 
+    /**
+     * Loads the current song's lyrics in the background as soon as the song starts, and keeps
+     * them (parsed, laid out) until the song changes. Opening the lyrics panel only shows what
+     * is already there, so nothing is read or built while the cover is shrinking.
+     */
     private fun loadLyrics() {
         val v = _binding?.lyricsView ?: return
         val song = MusicPlayerRemote.currentSong
-        if (song.id == lyricsLoadedSongId) return
+        if (song.id == lyricsLoadedSongId || song.id == lyricsLoadingSongId) return
         lyricsLoadJob?.cancel()
+        prepareLyricsView(v)
         // The previous song's lines must not stay on screen while the new file is read
         v.emptyLabel = ""
         v.setLyrics(null)
+        lyricsLoadingSongId = song.id
         lyricsLoadJob = viewLifecycleOwner.lifecycleScope.launch {
-            val synced = WordLyricsLoader.load(song)
-            _binding?.lyricsView?.let {
-                it.setLyrics(synced)
-                it.emptyLabel = if (synced == null) getString(R.string.no_lyrics_found) else ""
+            try {
+                val synced = WordLyricsLoader.load(song)
+                _binding?.lyricsView?.let {
+                    it.setLyrics(synced)
+                    it.emptyLabel = if (synced == null) getString(R.string.no_lyrics_found) else ""
+                    it.prebuild() // lay the lines out now, not during the panel's animation
+                }
+                lyricsLoadedSongId = song.id
+            } finally {
+                if (lyricsLoadingSongId == song.id) lyricsLoadingSongId = -1L
             }
-            lyricsLoadedSongId = song.id
         }
     }
 
@@ -417,10 +430,6 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
                 binding.playerToolbar.menu.findItem(R.id.action_toggle_lyrics)?.isChecked = false
             }
             setPanelChecked(which)
-
-            // The small cover is drawn by the (scaled) cover pager; the video fades out first,
-            // then the cover fades in
-            fullCover?.setQueueOpen(true, animate)
 
             // Geometry is measured while the cover is untouched; reused if we re-enter mid-animation
             var geo = queueGeometry
@@ -463,6 +472,16 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             val tx = g[1]
             val ty = g[2]
             val dy = g[3]
+
+            // The small cover is drawn by the (scaled) cover pager. A video shrinks into the same
+            // spot first (the same way it shrinks into the mini player), then the cover takes over
+            fullCover?.setQueueOpen(
+                true, animate,
+                if (target.width > 0) android.graphics.Rect(
+                    target.left, (target.top + dy).toInt(),
+                    target.left + target.width, (target.top + dy).toInt() + target.width
+                ) else null
+            )
 
             // The list ends right above the small cover; the fade reaches zero exactly at that edge
             guide.setGuidelineBegin((target.top + dy - LIST_BOTTOM_GAP_DP * d).toInt())
@@ -518,7 +537,6 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
 
             hidePanelContent(duration)
             setPanelChecked(null)
-            lyricsLoadedSongId = -1L // reopening re-reads the file (picks up edits)
 
             fullCover?.setQueueOpen(false, animate)
         }
@@ -861,6 +879,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         // first the video: it decides what colors the background
         fullCover?.onSongChanged(MusicPlayerRemote.currentSong)
         updateBlur()
+        loadLyrics()
     }
 
     override fun onPlayingMetaChanged() {
@@ -872,7 +891,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             (_binding?.queueRecyclerView?.layoutManager as? LinearLayoutManager)
                 ?.scrollToPositionWithOffset(MusicPlayerRemote.position + 1, 0)
         }
-        if (queueMode && panel == Panel.LYRICS) loadLyrics() else lyricsLoadedSongId = -1L
+        loadLyrics() // preload: ready before the lyrics button is pressed
     }
 
     private fun startBackgroundMotion() {
@@ -952,6 +971,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         lyricsLoadJob = null
         lyricsConfigured = false
         lyricsLoadedSongId = -1L
+        lyricsLoadingSongId = -1L
         releaseQueueList()
         stopBackgroundMotion()
         liquidTarget?.let { Glide.with(this).clear(it) }
