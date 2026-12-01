@@ -162,6 +162,13 @@ class FullCoverController(
         queueOpen = open
         if (target != null) queueTarget = target
         val canMorph = animate && !released && queueTarget != null && container.width > 0
+        if (queueMorphMode && queueTarget != null) {
+            // reversed in the middle of the way: keep the video where it is
+            val e = morphPosition(!open, queueMorph).toDouble().coerceIn(0.0, 1.0)
+            queueMorph =
+                if (open) (1.0 - Math.pow(1.0 - e, 1.0 / 3.2)).toFloat()
+                else Math.pow(e, 1.0 / 3.2).toFloat()
+        }
         if (canMorph && !queueMorphMode) {
             val start = if (open) container.alpha > 0.5f && isReady() else isReady()
             if (start) {
@@ -925,6 +932,19 @@ class FullCoverController(
         invalidate()
     }
 
+    /**
+     * Where the video is between the full cover (0) and the small cover (1), for the time [t]
+     * (0 = full cover .. 1 = small cover). The cover pager moves with DecelerateInterpolator(1.6)
+     * in BOTH directions (fast first, gentle landing), so the video has to do the same when it
+     * flies back: running the opening curve backwards would be slow first and fast at the end,
+     * the video would lag behind the cover and the picture would seem to grow twice.
+     */
+    private fun morphPosition(opening: Boolean, t: Float): Float {
+        val x = t.coerceIn(0f, 1f).toDouble()
+        return if (opening) 1f - Math.pow(1.0 - x, 3.2).toFloat() // decelerates towards 1
+        else Math.pow(x, 3.2).toFloat() // decelerates towards 0
+    }
+
     /** Same geometry as the mini player morph, but the end is the small cover's rect. */
     private fun applyQueueMorph() {
         val target = queueTarget ?: return
@@ -932,8 +952,7 @@ class FullCoverController(
         val h = container.height
         if (w == 0 || h == 0 || target.width() <= 0) return
         val density = container.resources.displayMetrics.density
-        // the same easing as the cover pager's own shrink (DecelerateInterpolator(1.6))
-        val e = 1f - Math.pow((1f - queueMorph.coerceIn(0f, 1f)).toDouble(), 3.2).toFloat()
+        val e = morphPosition(queueOpen, queueMorph)
         fun lerp(a: Float, b: Float) = a + (b - a) * e
 
         val s1 = target.width().toFloat() / w
