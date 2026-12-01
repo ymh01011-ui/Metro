@@ -149,11 +149,29 @@ class FullCoverController(
         onSongChanged(song)
     }
 
-    /** Queue / lyrics panel open: the small cover replaces the video. */
-    fun setQueueOpen(open: Boolean, animate: Boolean = true) {
+    /**
+     * Queue / lyrics panel open: the small cover replaces the video.
+     *
+     * [target] is where the small cover lands, in the container's parent's coordinates (it is
+     * remembered for closing). With a target and a video on screen, the video itself shrinks
+     * into that spot (same way it shrinks into the mini player) and only then hands over to the
+     * square cover; closing plays it backwards. Without one the video simply fades out.
+     */
+    fun setQueueOpen(open: Boolean, animate: Boolean = true, target: Rect? = null) {
         if (queueOpen == open) return
         queueOpen = open
+        if (target != null) queueTarget = target
+        val canMorph = animate && !released && queueTarget != null && container.width > 0
+        if (canMorph && !queueMorphMode) {
+            val start = if (open) container.alpha > 0.5f && isReady() else isReady()
+            if (start) {
+                queueMorphMode = true
+                queueMorph = if (open) 0f else 1f
+                videoLevel = 1f
+            }
+        }
         if (!animate) {
+            queueMorphMode = false
             videoLevel = videoTarget()
             coverLevels.clear()
         }
@@ -319,7 +337,8 @@ class FullCoverController(
         container.postOnAnimation(frame)
     }
 
-    private fun videoTarget() = if (!queueOpen && isReady()) 1f else 0f
+    private fun videoTarget() =
+        if ((!queueOpen || queueMorphMode) && isReady()) 1f else 0f
 
     private fun approach(value: Float, target: Float, dt: Float, duration: Float): Float =
         if (value < target) (value + dt / duration).coerceAtMost(target)
@@ -357,8 +376,22 @@ class FullCoverController(
         )
 
         presence = videoLevel * onVideoPages
-        val videoAlpha = upperHalf(presence)
-        val coverGate = upperHalf(1f - presence)
+        var videoAlpha = upperHalf(presence)
+        var coverGate = upperHalf(1f - presence)
+        if (queueMorphMode) {
+            // the video flies to (or from) the small cover; the square cover takes over at the
+            // very end, when both are in the same place
+            if (!isReady()) {
+                endQueueMorph(cancelled = true)
+            } else {
+                val goal = if (queueOpen) 1f else 0f
+                queueMorph = approach(queueMorph, goal, dt, QUEUE_MORPH_MS)
+                val fade = smooth((queueMorph - 0.8f) / 0.2f)
+                videoAlpha = 1f - fade
+                coverGate = fade
+                if (queueMorph == goal && dt > 0f) endQueueMorph(cancelled = false)
+            }
+        }
         if (container.alpha != videoAlpha) container.alpha = videoAlpha
 
         // the poster dissolves into the player once the player has drawn the same frame
@@ -409,7 +442,9 @@ class FullCoverController(
 
         updatePlayback()
 
-        return videoLevel != target || coversMoving || posterMoving || waiting || needsSync()
+        if (queueMorphMode) applyQueueMorph()
+        return videoLevel != target || coversMoving || posterMoving || waiting || needsSync() ||
+            queueMorphMode
     }
 
     // ------------------------------------------------------------------ background colours
@@ -674,6 +709,12 @@ class FullCoverController(
     }
 
     private fun applySheetMorph() {
+        if (queueMorphMode) {
+            morphActive = true
+            hideGhost()
+            applyQueueMorph()
+            return
+        }
         val p = sheetProgress
         val card = miniCard
         val w = container.width
@@ -869,6 +910,48 @@ class FullCoverController(
 
     private fun density(v: View) = v.resources.displayMetrics.density
 
+    // ------------------------------------------------------------------ video <-> small cover
+
+    private var queueTarget: Rect? = null // small cover's rect (container's parent coordinates)
+    private var queueMorphMode = false
+    private var queueMorph = 0f // time 0 = full cover .. 1 = small cover
+
+    private fun endQueueMorph(cancelled: Boolean) {
+        queueMorphMode = false
+        // open: the video is hidden behind the small cover; closed: it is the cover again
+        videoLevel = if (queueOpen || cancelled) 0f else 1f
+        if (cancelled && !queueOpen) coverLevels.clear()
+        applySheetMorph()
+        invalidate()
+    }
+
+    /** Same geometry as the mini player morph, but the end is the small cover's rect. */
+    private fun applyQueueMorph() {
+        val target = queueTarget ?: return
+        val w = container.width
+        val h = container.height
+        if (w == 0 || h == 0 || target.width() <= 0) return
+        val density = container.resources.displayMetrics.density
+        // the same easing as the cover pager's own shrink (DecelerateInterpolator(1.6))
+        val e = 1f - Math.pow((1f - queueMorph.coerceIn(0f, 1f)).toDouble(), 3.2).toFloat()
+        fun lerp(a: Float, b: Float) = a + (b - a) * e
+
+        val s1 = target.width().toFloat() / w
+        val s = lerp(1f, s1)
+        val winH1 = target.height() / s1 // the slice of the video that fits the small cover
+        val top1 = (h - winH1) / 2f
+        val winTop = lerp(0f, top1)
+        val winBottom = lerp(h.toFloat(), top1 + winH1)
+        reveal.set(0, winTop.toInt(), w, winBottom.toInt())
+        revealRadius = lerp(0f, QUEUE_CORNER_DP * density) / s // the outline is scaled with the view
+
+        container.scaleX = s
+        container.scaleY = s
+        container.translationX = lerp(0f, (target.left - container.left).toFloat())
+        container.translationY = lerp(0f, (target.top - container.top).toFloat()) - winTop * s
+        container.invalidateOutline()
+    }
+
     // Last: everything it touches must already be initialised
     init {
         // No black shutter before a video's first frame
@@ -910,6 +993,10 @@ class FullCoverController(
         private const val CAPTURE_DELAY_MS = 48L
         private const val CAPTURE_ATTEMPTS = 5
         private const val MAX_POSTER_WIDTH = 1080
+
+        // video <-> small cover (queue / lyrics): as long as the pager's own 350ms shrink
+        private const val QUEUE_MORPH_MS = 350f
+        private const val QUEUE_CORNER_DP = 8f
 
         // overlay: arrives over the mini card within the first 5% of the sheet's travel, stays
         // until the player is fully opaque, then dissolves into the real video by 60%
