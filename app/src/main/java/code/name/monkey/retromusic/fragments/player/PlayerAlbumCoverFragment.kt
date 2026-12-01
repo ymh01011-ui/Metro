@@ -29,6 +29,7 @@ import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.PreferenceManager
 import androidx.viewpager.widget.ViewPager
+import com.google.android.material.card.MaterialCardView
 import code.name.monkey.appthemehelper.util.ColorUtil
 import code.name.monkey.appthemehelper.util.MaterialValueHelper
 import code.name.monkey.retromusic.LYRICS_TYPE
@@ -84,10 +85,12 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
     var onCoverPagesChanged: (() -> Unit)? = null
 
     /**
-     * Calls [action] for every cover page that is currently laid out. [offset] is the page's
-     * distance from the centre in page widths (0 = centred, -1 / 1 = the neighbour pages).
+     * Calls [action] for every cover page that is currently laid out. [cover] is everything
+     * the page draws (the card with its background and shadow, not only the picture inside it).
+     * [offset] is the page's distance from the centre in page widths (0 = centred, -1 / 1 = the
+     * neighbour pages).
      */
-    fun forEachCoverPage(action: (song: Song, image: View, offset: Float) -> Unit) {
+    fun forEachCoverPage(action: (song: Song, cover: View, offset: Float) -> Unit) {
         val pager = _binding?.viewPager ?: return
         val width = pager.width - pager.paddingLeft - pager.paddingRight
         if (width <= 0) return
@@ -96,7 +99,8 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
             if (page.width == 0) continue // not laid out yet: its position means nothing
             val image = page.findViewById<View>(R.id.player_image) ?: continue
             val song = songOfPage(page) ?: continue
-            action(song, image, (page.left - pager.paddingLeft - pager.scrollX) / width.toFloat())
+            val cover = (image.parent as? MaterialCardView) ?: image
+            action(song, cover, (page.left - pager.paddingLeft - pager.scrollX) / width.toFloat())
         }
     }
 
