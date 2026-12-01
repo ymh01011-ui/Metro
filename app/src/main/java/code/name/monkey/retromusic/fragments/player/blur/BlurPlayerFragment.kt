@@ -104,12 +104,6 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
 
         // Gap between the end of the list (where its fade reaches zero) and the small cover
         const val LIST_BOTTOM_GAP_DP = 6f
-
-        // Same as the video container's fade in FullCoverController
-        const val PAGER_FADE_MS = 350L
-
-        // Square cover fading out when a video takes over (kept short)
-        const val PAGER_HIDE_MS = 200L
     }
 
     private var lastRequest: RequestBuilder<Drawable>? = null
@@ -119,26 +113,15 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     private var liquidTarget: CustomTarget<Bitmap>? = null
     private var liquidSongId: Long = -1L
 
-    // Full-screen cover (image + animated Apple Music video). Only exists in the portrait layout.
+    // Square cover <-> full-screen Apple Music video. Only exists in the portrait layout.
     private var fullCover: FullCoverController? = null
-
-    // Album whose video first frame currently colors the Liquid background (-1 = use the cover).
-    private var liquidPosterAlbumId: Long = -1L
 
     override fun isFullCoverActive() = fullCover?.isFull == true
 
     // Queue open: no artwork for the choreographer, so the cover never flies to the mini player
     override fun bigCoverImage(): View? = if (queueMode) null else super.bigCoverImage()
 
-    // Last sheet state, so the full cover can be re-synced when the queue closes mid-drag
-    private var lastSheetProgress = 1f
-    private var lastMiniCard: View? = null
-
     override fun onSheetProgress(progress: Float, miniCard: View?) {
-        lastSheetProgress = progress
-        lastMiniCard = miniCard
-        // Queue open: the cover must not fly to the mini player; the queue layout stays as it is
-        if (queueMode) return
         fullCover?.applySheetProgress(progress, miniCard)
     }
 
@@ -173,87 +156,14 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
 
     private fun setUpFullCover() {
         val container = binding.fullCoverContainer ?: return
-        val image = binding.fullCoverImage ?: return
         val video = binding.fullCoverVideo ?: return
-        val cover: PlayerAlbumCoverFragment = whichFragment(R.id.playerAlbumCoverFragment)
-        // Full mode (video playing): the pager keeps swipes/colors but draws nothing.
-        // No video: the original square cover is shown, exactly as before.
+        // FullCoverController alone decides what is visible: square covers or the video
         fullCover = FullCoverController(
             fragment = this,
             container = container,
-            image = image,
             videoView = video,
-            onFullModeChanged = { full ->
-                fullModeNow = full
-                // Queue open: the small cover stays; the video waits until the queue closes
-                if (!queueMode) applyPagerForFullMode(full)
-                cover.refreshPageCovers() // a dropped video gives the cover back to its page
-            },
-            onFrame = { bitmap, albumId ->
-                if (bitmap == null) {
-                    liquidPosterAlbumId = -1L // no video frame yet: the cover colors the background
-                } else {
-                    // The video's first frame colors the background, not the album cover.
-                    liquidPosterAlbumId = albumId
-                    _binding?.liquidBackground?.setArtwork(bitmap)
-                }
-            },
+            covers = whichFragment(R.id.playerAlbumCoverFragment),
         )
-        // Pages of songs that have a video stay empty (no cover while swiping to them);
-        // with the queue open the small cover must show for every song
-        cover.hideCoverOf = { song -> !queueMode && fullCover?.expectsVideo(song) == true }
-    }
-
-    // Real state of the full cover (video ready or not), tracked even while the queue is open
-    private var fullModeNow = false
-
-    // Cross-fades the square cover pager with the full-screen video instead of popping it in/out
-    // (the pager sits above the video, so a pop used to flash the cover over the video).
-    private var pagerAlphaAnimator: ObjectAnimator? = null
-
-    private fun animatePagerAlpha(v: View, to: Float, delay: Long, dur: Long, end: (() -> Unit)?) {
-        pagerAlphaAnimator?.cancel()
-        pagerAlphaAnimator = ObjectAnimator.ofFloat(v, View.ALPHA, v.alpha, to).apply {
-            startDelay = delay
-            duration = dur
-            if (end != null) {
-                addListener(object : AnimatorListenerAdapter() {
-                    private var cancelled = false
-                    override fun onAnimationCancel(animation: Animator) {
-                        cancelled = true
-                    }
-
-                    override fun onAnimationEnd(animation: Animator) {
-                        if (!cancelled) end()
-                    }
-                })
-            }
-            start()
-        }
-    }
-
-    private fun applyPagerForFullMode(full: Boolean) {
-        pagerAlphaAnimator?.cancel()
-        val cover: PlayerAlbumCoverFragment = whichFragment(R.id.playerAlbumCoverFragment)
-        val cv = view?.findViewById<View>(R.id.playerAlbumCoverFragment)
-        if (cv == null || !cv.isShown) {
-            cover.invisiblePager = full
-            cv?.alpha = 1f
-            return
-        }
-        cv.animate().cancel()
-        if (full) {
-            // Short fade: the square cover is over the video only for this brief moment. When it
-            // ends the pager is hidden instantly (see invisiblePager) BEFORE the alpha is restored.
-            cv.animate().setStartDelay(0).alpha(0f).setDuration(PAGER_HIDE_MS).withEndAction {
-                if (fullModeNow && !queueMode) cover.invisiblePager = true
-                cv.alpha = 1f
-            }.start()
-        } else {
-            cover.invisiblePager = false
-            cv.alpha = 0f
-            cv.animate().setStartDelay(0).alpha(1f).setDuration(PAGER_FADE_MS).start()
-        }
     }
 
     private fun setUpSubFragments() {
@@ -484,18 +394,9 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             }
             setPanelChecked(which)
 
-            // The small cover is drawn by the (scaled) cover pager, so make sure it is visible even
-            // when the full-screen animated cover is active
-            // (the video is hidden and paused while the queue is open)
-            val pagerWasHidden = cover.invisiblePager
-            coverView.animate().cancel()
-            pagerAlphaAnimator?.cancel()
-            coverView.alpha = if (pagerWasHidden) 0f else 1f
-            cover.invisiblePager = false
-            cover.refreshPageCovers() // queue open: every song shows its small cover
-            // Over a video the cover only appears after the video has mostly faded out
-            if (pagerWasHidden) animatePagerAlpha(coverView, 1f, duration / 3, duration * 2 / 3, null)
-            fullCover?.setSuppressed(true, animate)
+            // The small cover is drawn by the (scaled) cover pager; the video fades out first,
+            // then the cover fades in
+            fullCover?.setQueueOpen(true, animate)
 
             // Geometry is measured while the cover is untouched; reused if we re-enter mid-animation
             var geo = queueGeometry
@@ -577,22 +478,10 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             queueSettled = false
             rootView.removeCallbacks(queueSettleRunnable)
             stopPinning()
-            // Once the cover is back (or faded out over the video), empty the video songs' pages again
-            coverView.postDelayed({ if (!queueMode) cover.refreshPageCovers() }, duration + 50)
-            // The cover flies back; if the current song has a video the cover fades out into it
+            // The cover flies back; if the current song has a video the cover fades out first
             coverView.animate().setStartDelay(0).scaleX(1f).scaleY(1f)
                 .translationX(0f).translationY(0f)
                 .setDuration(duration).setInterpolator(interpolator).start()
-            // With a video the small cover fades out at once and never grows back over it
-            pagerAlphaAnimator?.cancel()
-            if (fullModeNow) {
-                animatePagerAlpha(coverView, 0f, 0L, duration / 3) {
-                    if (fullModeNow && !queueMode) cover.invisiblePager = true
-                    coverView.alpha = 1f
-                }
-            } else {
-                coverView.alpha = 1f
-            }
             movers.forEach {
                 it.animate().setStartDelay(0).translationY(0f)
                     .setDuration(duration).setInterpolator(interpolator).start()
@@ -607,9 +496,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             setPanelChecked(null)
             lyricsLoadedSongId = -1L // reopening re-reads the file (picks up edits)
 
-            fullCover?.setSuppressed(false, animate)
-            // The sheet may have been dragged while the queue was open: re-sync the full cover
-            if (lastSheetProgress < 1f) fullCover?.applySheetProgress(lastSheetProgress, lastMiniCard)
+            fullCover?.setQueueOpen(false, animate)
         }
     }
 
@@ -894,7 +781,6 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         val target = object : CustomTarget<Bitmap>(256, 256) {
             override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) {
                 liquidSongId = song.id
-                if (liquidPosterAlbumId == song.albumId) return // the video frame already colors it
                 _binding?.liquidBackground?.setArtwork(resource)
             }
 
@@ -945,10 +831,6 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         updateBlur()
         fullCover?.onSongChanged(MusicPlayerRemote.currentSong)
         queueAdapter?.setCurrent(MusicPlayerRemote.position)
-        if (_binding != null) {
-            val cover: PlayerAlbumCoverFragment = whichFragment(R.id.playerAlbumCoverFragment)
-            cover.refreshPageCovers()
-        }
         if (queueMode && panel == Panel.QUEUE) {
             (_binding?.queueRecyclerView?.layoutManager as? LinearLayoutManager)
                 ?.scrollToPositionWithOffset(MusicPlayerRemote.position + 1, 0)
@@ -1008,7 +890,6 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         super.onPlayStateChanged()
         updateMotionState()
         _binding?.liquidBackground?.setPlaying(MusicPlayerRemote.isPlaying)
-        fullCover?.setPlaying(MusicPlayerRemote.isPlaying)
     }
 
     override fun onPause() {
@@ -1026,11 +907,10 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             .registerOnSharedPreferenceChangeListener(this)
         startBackgroundMotion()
         _binding?.liquidBackground?.setPlaying(MusicPlayerRemote.isPlaying)
-        fullCover?.onResume(MusicPlayerRemote.isPlaying)
+        fullCover?.onResume()
     }
 
     override fun onDestroyView() {
-        lastMiniCard = null
         lyricsLoadJob?.cancel()
         lyricsLoadJob = null
         lyricsConfigured = false
