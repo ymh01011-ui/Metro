@@ -334,7 +334,7 @@ class NowPlayingChoreographer(
         active = false
         ghost.visibility = View.GONE
         hiddenCard?.alpha = 1f
-        hiddenBig?.alpha = 1f
+        hiddenBig?.visibility = View.VISIBLE
         hiddenCard = null
         hiddenBig = null
     }
@@ -554,7 +554,7 @@ class NowPlayingChoreographer(
         val src = (image as? ImageView)?.drawable ?: miniImage?.drawable ?: return false
 
         // a different page / card than before: give the old ones back first
-        if (hiddenBig !== big) hiddenBig?.alpha = 1f
+        if (hiddenBig !== big) hiddenBig?.visibility = View.VISIBLE
         if (hiddenCard !== card) hiddenCard?.alpha = 1f
 
         fromRadius = cornerOf(card) ?: dp(9f)
@@ -579,7 +579,9 @@ class NowPlayingChoreographer(
         ghost.layout(0, 0, boundW, boundH)
 
         card.alpha = 0f
-        big.alpha = 0f
+        // visibility, not alpha: the big cover's alpha belongs to the player (see
+        // FullCoverController), which hides it while a video is the cover
+        big.visibility = View.INVISIBLE
         hiddenCard = card
         hiddenBig = big
         active = true
