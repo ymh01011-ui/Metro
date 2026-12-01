@@ -269,6 +269,14 @@ class AppleLyricsView @JvmOverloads constructor(
     // Layout
     // ---------------------------------------------------------------------------------------
 
+    /**
+     * Builds the text layouts now instead of in the first draw, so that showing the view later
+     * (while an animation runs) costs nothing. Does nothing until the view has a width.
+     */
+    fun prebuild() {
+        if (rows.isEmpty() && lyrics != null) buildRows()
+    }
+
     private fun requestRebuild() {
         rows = emptyList()
         targetIndex = -1
@@ -282,7 +290,11 @@ class AppleLyricsView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w != oldw) requestRebuild() else snapNext = true
+        if (w != oldw) {
+            requestRebuild()
+            // lyrics that arrived before the first layout are built as soon as the width is known
+            if (w > 0) prebuild()
+        } else snapNext = true
     }
 
     private val sidePadding: Float
