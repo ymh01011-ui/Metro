@@ -1,12 +1,17 @@
 package code.name.monkey.retromusic.animatedcover
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Rect
 import android.os.SystemClock
+import android.util.LruCache
+import android.view.TextureView
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
+import android.widget.ImageView
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
@@ -19,6 +24,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.PlayerView
 import androidx.preference.PreferenceManager
+import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.fragments.albums.AlbumDetailsFragment
 import code.name.monkey.retromusic.fragments.player.PlayerAlbumCoverFragment
 import code.name.monkey.retromusic.model.Song
@@ -31,6 +37,10 @@ import kotlin.math.abs
 /**
  * The ONLY place that decides what the player cover looks like: the square covers inside the
  * pager, or the full-screen looping video. Nothing else writes the alpha of either of them.
+ *
+ * The "video" is two layers in the same container: its saved first frame (the poster) on top of
+ * the player. The poster appears as soon as the song is chosen; the player starts underneath it,
+ * paused on that same frame, and the poster then dissolves into it before playback begins.
  *
  * The whole look comes from one number, the video's "presence" m (0..1):
  *
@@ -46,13 +56,15 @@ import kotlin.math.abs
  *
  * What each song shows:
  *  - no video / still searching  -> its square cover (an old video leaves right away);
- *  - video already known         -> an empty stage for a moment, then the video; if it is slower
- *                                   than [GRACE_MS] the cover shows until the video is ready;
+ *  - video with a saved frame    -> that frame right away, then it starts moving;
+ *  - video known, no frame yet   -> an empty stage for a moment, then the video; if it is slower
+ *                                   than [GRACE_MS] the cover shows until the video is ready.
+ *                                   Its first frame is saved for next time;
  *  - same video as the last song -> it just keeps playing, nothing moves;
  *  - queue open                  -> the (small) cover.
  *
- * Videos are shared with the album page: same per-album cache entry, same on-disk ExoPlayer
- * cache and same background download.
+ * Videos and posters are shared with the album page: same per-album cache entry, same files,
+ * same on-disk ExoPlayer cache and same background download.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 class FullCoverController(
@@ -63,11 +75,21 @@ class FullCoverController(
 ) {
     private class Video(val albumId: Long, val url: String)
 
-    /** The video that is inside the player right now. */
-    private class Loaded(val video: Video, val player: ExoPlayer) {
-        var hasFrame = false
-        var broken = false
+    /** What is inside the video container right now. */
+    private class Content(val video: Video) {
+        var player: ExoPlayer? = null
+        var hasPoster = false
+        var hasFrame = false // the player has drawn its first frame
+        var captured = false // playback may start: the first frame is saved (or not needed)
+        var broken = false // the player failed
+        var dead = false // ... and nothing of this video may stay on screen
+
+        /** There is something to look at. */
+        val presentable get() = !dead && (hasPoster || (hasFrame && !broken))
     }
+
+    // Above the player, so the video can start unseen underneath it
+    private val posterView: ImageView = container.findViewById(R.id.fullCoverImage)
 
     private val context = container.context.applicationContext
     private val resolver = AnimatedCoverResolver.get(context)
@@ -76,7 +98,10 @@ class FullCoverController(
     // ---- what we want / what we have
     private var song: Song? = null
     private var wanted: Video? = null // the current song's video (null = show the cover)
-    private var loaded: Loaded? = null
+    private var content: Content? = null
+    private val posters = LruCache<Long, Bitmap>(5) // album id -> first frame
+    private val postersLoading = HashSet<Long>()
+    private val postersMissing = HashSet<Long>() // no file: do not look again every frame
     private var graceUntil = 0L // until then a known video may keep the stage empty
     private var lookupJob: Job? = null
     private val failedAlbums = HashSet<Long>()
@@ -109,6 +134,7 @@ class FullCoverController(
     fun refresh(song: Song) {
         enabled = readEnabled()
         failedAlbums.clear()
+        postersMissing.clear()
         this.song = null
         onSongChanged(song)
     }
@@ -133,8 +159,10 @@ class FullCoverController(
         if (current != null) {
             val retry = failedAlbums.isNotEmpty() // the network may be back
             failedAlbums.clear()
+            postersMissing.clear()
+            content?.broken = false
             if (retry && wanted == null) select(current)
-            if (wanted != null) {
+            if (wanted != null && !isReady()) {
                 graceUntil = SystemClock.uptimeMillis() + GRACE_MS
                 coverLevels.remove(current.id) // start empty, without a visible fade
             }
@@ -144,8 +172,14 @@ class FullCoverController(
 
     fun onPause() {
         resumed = false
-        releasePlayer() // frees the decoder
-        videoLevel = 0f
+        val shown = content
+        if (shown != null && shown.hasPoster) {
+            releasePlayer() // frees the decoder; the poster stays for when we come back
+            posterView.alpha = 1f
+        } else {
+            releaseContent()
+            videoLevel = 0f
+        }
         render(0f)
     }
 
@@ -158,7 +192,7 @@ class FullCoverController(
         lookupJob?.cancel()
         lookupJob = null
         miniCard = null
-        releasePlayer()
+        releaseContent()
     }
 
     // ------------------------------------------------------------------ choosing the video
@@ -176,6 +210,7 @@ class FullCoverController(
             AlbumDetailsFragment.sharedEnsureDownloaded(context, song.albumId)
             wanted = Video(song.albumId, url)
             graceUntil = SystemClock.uptimeMillis() + GRACE_MS
+            loadPoster(song.albumId)
         } else if (!AlbumDetailsFragment.sharedKnownNoVideo(context, song.albumId)) {
             lookup(song) // the cover stays on screen while searching
         }
@@ -194,6 +229,7 @@ class FullCoverController(
             // Stores it in the album cache (the album page will see it) and starts the download.
             val url = AlbumDetailsFragment.sharedStoreFound(context, song.albumId, variant)
             wanted = Video(song.albumId, url)
+            loadPoster(song.albumId)
             invalidate()
         }
     }
@@ -202,8 +238,8 @@ class FullCoverController(
 
     private fun isReady(): Boolean {
         val want = wanted ?: return false
-        val have = loaded ?: return false
-        return have.hasFrame && !have.broken && have.video.sameAs(want)
+        val have = content ?: return false
+        return have.presentable && have.video.sameAs(want)
     }
 
     private fun isWaiting() =
@@ -215,8 +251,8 @@ class FullCoverController(
         return AlbumDetailsFragment.sharedEntry(context, song.albumId)?.url != null
     }
 
-    private fun usesLoadedVideo(song: Song): Boolean {
-        val video = loaded?.video ?: return false
+    private fun usesShownVideo(song: Song): Boolean {
+        val video = content?.video ?: return false
         return song.albumId == video.albumId ||
             AlbumDetailsFragment.sharedEntry(context, song.albumId)?.url == video.url
     }
@@ -233,7 +269,7 @@ class FullCoverController(
         // capped: a slow frame (decoder start-up) must not make the fade jump
         val dt = (now - lastFrameTime).coerceIn(0L, MAX_FRAME_MS).toFloat()
         lastFrameTime = now
-        syncPlayer()
+        syncContent()
         if (render(dt)) scheduleFrame()
     }
 
@@ -289,7 +325,7 @@ class FullCoverController(
         covers.forEachCoverPage { pageSong, _, offset ->
             pages++
             val visible = (1f - abs(offset)).coerceAtLeast(0f)
-            if (usesLoadedVideo(pageSong)) share += visible
+            if (usesShownVideo(pageSong)) share += visible
             if (visible > 0f && (coverLevels[pageSong.id] ?: 0f) > 0f) coverOnScreen = true
         }
         if (pages > 0) onVideoPages = share.coerceAtMost(1f)
@@ -310,12 +346,29 @@ class FullCoverController(
         val coverGate = upperHalf(1f - presence)
         if (container.alpha != videoAlpha) container.alpha = videoAlpha
 
+        // the poster dissolves into the player once the player has drawn the same frame
+        var posterMoving = false
+        content?.let {
+            val posterTarget = if (it.hasPoster && !(it.hasFrame && !it.broken)) 1f else 0f
+            val alpha = when {
+                !it.hasPoster -> 0f
+                videoAlpha == 0f -> posterTarget // nobody can see it change
+                else -> approach(posterView.alpha, posterTarget, dt, POSTER_FADE_MS)
+            }
+            if (posterView.alpha != alpha) posterView.alpha = alpha
+            posterMoving = alpha != posterTarget
+        }
+
         // 3) the covers
         var coversMoving = false
         val currentId = song?.id
         val ready = isReady()
         val waiting = isWaiting()
-        covers.forEachCoverPage { pageSong, image, offset ->
+        covers.forEachCoverPage { pageSong, cover, offset ->
+            // have a neighbour's poster in memory before the finger gets there
+            if (offset != 0f && abs(offset) < 1.5f && expectsVideo(pageSong)) {
+                loadPoster(pageSong.albumId)
+            }
             val old = coverLevels[pageSong.id]
             val wantedLevel: Float = when {
                 queueOpen -> 1f
@@ -333,43 +386,150 @@ class FullCoverController(
             coverLevels[pageSong.id] = level
             if (level != wantedLevel) coversMoving = true
             val alpha = level * coverGate
-            if (image.alpha != alpha) image.alpha = alpha
+            if (cover.alpha != alpha) cover.alpha = alpha
         }
 
         val active = isFull || videoAlpha > 0f
         if (active != morphActive) applySheetMorph()
 
-        return videoLevel != target || coversMoving || waiting || playerNeedsSync()
+        updatePlayback()
+
+        return videoLevel != target || coversMoving || posterMoving || waiting || needsSync()
+    }
+
+    // ------------------------------------------------------------------ poster
+
+    private fun loadPoster(albumId: Long) {
+        if (posters.get(albumId) != null) return
+        if (albumId in postersMissing || !postersLoading.add(albumId)) return
+        fragment.viewLifecycleOwner.lifecycleScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                AlbumDetailsFragment.sharedPosterFile(context, albumId)
+                    ?.let { BitmapFactory.decodeFile(it.path) }
+            }
+            postersLoading.remove(albumId)
+            if (bitmap == null) {
+                postersMissing.add(albumId)
+            } else {
+                posters.put(albumId, bitmap)
+                content?.let { if (it.video.albumId == albumId) showPoster(it) }
+                invalidate()
+            }
+        }
+    }
+
+    private fun showPoster(target: Content) {
+        // too late once the video itself is on screen
+        if (target.hasPoster || target.hasFrame) return
+        val bitmap = posters.get(target.video.albumId) ?: return
+        posterView.setImageBitmap(bitmap)
+        posterView.alpha = 1f
+        target.hasPoster = true
+    }
+
+    /** No saved frame for this video yet: take it from the player while it is still paused. */
+    private fun capturePoster(target: Content, attempt: Int) {
+        videoView.postDelayed({
+            if (released || content !== target) return@postDelayed
+            val texture = videoView.videoSurfaceView as? TextureView
+            val size = target.player?.videoSize
+            if (texture != null && size != null && size.width > 0 && size.height > 0 &&
+                texture.width > 0 && texture.height > 0
+            ) {
+                val videoRatio = size.height / (size.width * size.pixelWidthHeightRatio)
+                val viewRatio = texture.height / texture.width.toFloat()
+                // the view takes the video's shape one layout pass after the size is known
+                if (abs(viewRatio - videoRatio) <= videoRatio * 0.02f) {
+                    savePoster(target, texture, viewRatio)
+                    finishCapture(target)
+                    return@postDelayed
+                }
+            }
+            if (attempt < CAPTURE_ATTEMPTS) capturePoster(target, attempt + 1)
+            else finishCapture(target)
+        }, CAPTURE_DELAY_MS)
+    }
+
+    private fun savePoster(target: Content, texture: TextureView, ratio: Float) {
+        val width = texture.width.coerceAtMost(MAX_POSTER_WIDTH)
+        val bitmap = runCatching { texture.getBitmap(width, (width * ratio).toInt()) }
+            .getOrNull() ?: return
+        if (isMostlyBlack(bitmap)) return
+        val albumId = target.video.albumId
+        posters.put(albumId, bitmap)
+        postersMissing.remove(albumId)
+        if (!target.hasPoster) {
+            posterView.alpha = 0f // the video is already showing this frame
+            posterView.setImageBitmap(bitmap)
+            target.hasPoster = true
+        }
+        fragment.viewLifecycleOwner.lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                AlbumDetailsFragment.sharedStorePoster(context, albumId, bitmap, ratio)
+            }
+        }
+    }
+
+    private fun finishCapture(target: Content) {
+        target.captured = true
+        invalidate()
+    }
+
+    private fun isMostlyBlack(bitmap: Bitmap): Boolean {
+        val stepX = (bitmap.width / 12).coerceAtLeast(1)
+        val stepY = (bitmap.height / 12).coerceAtLeast(1)
+        var sum = 0L
+        var count = 0
+        for (y in 0 until bitmap.height step stepY) {
+            for (x in 0 until bitmap.width step stepX) {
+                val c = bitmap.getPixel(x, y)
+                sum += (Color.red(c) + Color.green(c) + Color.blue(c)) / 3
+                count++
+            }
+        }
+        return count == 0 || sum / count < 8
     }
 
     // ------------------------------------------------------------------ player
 
-    private fun playerNeedsSync(): Boolean {
+    private fun needsSync(): Boolean {
         val want = wanted
-        val have = loaded
-        // the player is only changed while the video is completely invisible
+        val have = content
+        if (have != null && want != null && have.video.sameAs(want)) {
+            // same video, but its player was freed (we were paused)
+            return resumed && have.player == null && !have.broken
+        }
+        // the content is only changed while it is completely invisible
         if (videoLevel > 0f) return false
-        if (have != null && (have.broken || want == null)) return true
-        return resumed && want != null && (have == null || !have.video.sameAs(want))
+        if (have != null && want == null) return true
+        return resumed && want != null
     }
 
-    private fun syncPlayer() {
-        if (!playerNeedsSync()) {
-            updatePlayback()
-            return
+    private fun syncContent() {
+        if (!needsSync()) return
+        val want = wanted
+        var have = content
+        if (have == null || want == null || !have.video.sameAs(want)) {
+            releaseContent()
+            if (want == null || !resumed) return
+            have = Content(want)
+            content = have
+            showPoster(have)
+            loadPoster(want.albumId)
         }
-        releasePlayer()
-        val want = wanted ?: return
-        if (resumed) startVideo(want)
+        startPlayer(have)
     }
 
     private fun updatePlayback() {
-        val have = loaded ?: return
-        val play = resumed && (!queueOpen || videoLevel > 0f)
-        if (have.player.playWhenReady != play) have.player.playWhenReady = play
+        val have = content ?: return
+        val player = have.player ?: return
+        // held on the first frame until it is saved and the poster has fully dissolved into it
+        val play = resumed && (!queueOpen || videoLevel > 0f) &&
+            have.captured && posterView.alpha == 0f
+        if (player.playWhenReady != play) player.playWhenReady = play
     }
 
-    private fun startVideo(video: Video) {
+    private fun startPlayer(target: Content) {
         // Small buffers: the clip is short, muted and looped.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(2_000, 10_000, 500, 1_000)
@@ -384,50 +544,69 @@ class FullCoverController(
             .setMaxVideoSize(1080, 1920)
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
             .build()
-        val entry = Loaded(video, exo)
         exo.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
-                if (loaded !== entry) return
-                entry.hasFrame = true
+                if (content !== target || target.player !== exo || target.hasFrame) return
+                target.hasFrame = true
+                if (target.hasPoster) finishCapture(target) else capturePoster(target, 1)
                 invalidate()
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (loaded === entry) onVideoFailed(entry, error)
+                if (content === target && target.player === exo) onVideoFailed(target, error)
             }
         })
-        loaded = entry
+        target.player = exo
+        target.hasFrame = false
+        target.captured = false
+        exo.playWhenReady = false
         videoView.player = exo
         val source = HlsMediaSource.Factory(AlbumDetailsFragment.sharedCacheFactory(context))
-            .createMediaSource(MediaItem.fromUri(video.url))
+            .createMediaSource(MediaItem.fromUri(target.video.url))
         exo.setMediaSource(source)
         exo.prepare()
-        updatePlayback()
     }
 
-    private fun onVideoFailed(entry: Loaded, error: PlaybackException) {
-        entry.broken = true // fades out (if visible), then the player is freed
-        val albumId = entry.video.albumId
+    private fun onVideoFailed(target: Content, error: PlaybackException) {
+        target.broken = true
+        val albumId = target.video.albumId
+        val deadLink = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
         // A dead link (404/403) is forgotten so it gets fetched again next time.
         // Network errors keep the entry: the video may still be playable later/offline.
-        if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+        if (deadLink) {
             AlbumDetailsFragment.sharedForget(context, albumId)
+            posters.remove(albumId)
         }
-        failedAlbums.add(albumId)
-        song?.let { current ->
-            if (current.albumId == albumId || wanted?.sameAs(entry.video) == true) {
-                failedAlbums.add(current.albumId)
-                wanted = null // the cover comes back
+        // With a saved frame and only a network problem, the poster fades back in and stays as
+        // the cover. Otherwise everything fades out (if visible) and is then freed.
+        if (!target.hasPoster || deadLink) {
+            target.dead = true
+            failedAlbums.add(albumId)
+            song?.let { current ->
+                if (current.albumId == albumId || wanted?.sameAs(target.video) == true) {
+                    failedAlbums.add(current.albumId)
+                    wanted = null // the cover comes back
+                }
             }
         }
         invalidate()
     }
 
     private fun releasePlayer() {
-        val have = loaded ?: return
-        loaded = null
+        val have = content ?: return
+        val player = have.player ?: return
+        have.player = null
+        have.hasFrame = false
+        have.captured = false
         videoView.player = null
-        have.player.release()
+        player.release()
+    }
+
+    private fun releaseContent() {
+        releasePlayer()
+        content = null
+        posterView.alpha = 0f
+        posterView.setImageDrawable(null)
     }
 
     private fun readEnabled(): Boolean =
@@ -529,6 +708,8 @@ class FullCoverController(
     init {
         // No black shutter before a video's first frame
         videoView.setShutterBackgroundColor(Color.TRANSPARENT)
+        posterView.alpha = 0f
+        posterView.bringToFront()
         container.alpha = 0f
         container.pivotX = 0f
         container.pivotY = 0f
@@ -559,5 +740,10 @@ class FullCoverController(
         private const val GRACE_MS = 1_000L
 
         private const val MAX_FRAME_MS = 32L
+
+        private const val POSTER_FADE_MS = 200f
+        private const val CAPTURE_DELAY_MS = 48L
+        private const val CAPTURE_ATTEMPTS = 5
+        private const val MAX_POSTER_WIDTH = 1080
     }
 }
