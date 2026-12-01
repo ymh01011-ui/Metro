@@ -324,8 +324,25 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
         if (nowPlayingScreen != PreferenceUtil.nowPlayingScreen) {
             postRecreate()
         }
-        if (bottomSheetBehavior.state == STATE_EXPANDED) {
-            setMiniPlayerAlphaProgress(1f)
+        // Back must collapse the player whenever it is open: the callback's state is only
+        // updated by sheet callbacks, which may not have run for a state that was restored
+        onBackPressedCallback.isEnabled = bottomSheetBehavior.state == STATE_EXPANDED
+        when (bottomSheetBehavior.state) {
+            STATE_EXPANDED -> setMiniPlayerAlphaProgress(1f)
+            // Everything the sheet drives is written again for the closed state: the pill, its
+            // clip, the tab bar, the artwork. Nothing from before the app left may stay.
+            STATE_COLLAPSED -> setMiniPlayerAlphaProgress(0f)
+            // The app left in the middle of a drag or a settle (no finger can still be down):
+            // finish it, otherwise the sheet stays half open with a half-morphed mini player
+            STATE_DRAGGING, STATE_SETTLING -> binding.root.post {
+                if (isFinishing || isDestroyed) return@post
+                val s = bottomSheetBehavior.state
+                if (s == STATE_DRAGGING || s == STATE_SETTLING) {
+                    bottomSheetBehavior.state =
+                        if (sheetProgress >= 0.5f) STATE_EXPANDED else STATE_COLLAPSED
+                }
+            }
+            else -> {}
         }
     }
 
@@ -663,8 +680,24 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
             )
         }
         // At rest the choreographer gives the pill back with the margins it remembered, which can
-        // be older than the fold: put the fold's margins on it again.
-        if (progress <= 0f && compactProgress > 0f) renderCompact()
+        // be older than the fold (it remembers them when the sheet starts to open). If the fold
+        // changed while the player was open the pill came back shifted sideways or up, and cut by
+        // the old clip. So at rest the pill always gets its real size and the fold's margins.
+        if (progress <= 0f) normalizeMiniPill()
+    }
+
+    private fun normalizeMiniPill() {
+        val layer = panelGlass ?: return
+        val lp = layer.layoutParams as? FrameLayout.LayoutParams ?: return
+        val top = GlassHelper.dp(this, 2)
+        val height = miniPillHeight()
+        if (lp.topMargin != top || lp.height != height) {
+            lp.topMargin = top
+            lp.height = height
+            layer.layoutParams = lp
+            layer.invalidateOutline()
+        }
+        renderCompact() // side margins, panel offset and the mini content's insets
     }
 
     private fun animateNavigationBarColor(color: Int) {
