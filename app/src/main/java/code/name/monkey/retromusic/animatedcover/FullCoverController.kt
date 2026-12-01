@@ -7,10 +7,12 @@ import android.graphics.Outline
 import android.graphics.Rect
 import android.os.SystemClock
 import android.util.LruCache
+import android.view.Gravity
 import android.view.TextureView
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
+import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
@@ -200,6 +202,10 @@ class FullCoverController(
         lookupJob?.cancel()
         lookupJob = null
         miniCard = null
+        hideGhost()
+        (ghost?.parent as? android.view.ViewGroup)?.removeView(ghost)
+        ghost = null
+        ghostPanel = null
         releaseContent()
     }
 
@@ -689,6 +695,7 @@ class FullCoverController(
         }
 
         if (!morphActive || p >= 1f || w == 0 || h == 0) {
+            hideGhost()
             if (container.scaleX != 1f || container.translationX != 0f || container.translationY != 0f) {
                 container.scaleX = 1f
                 container.scaleY = 1f
@@ -732,7 +739,135 @@ class FullCoverController(
         container.translationX = lerp(miniRect.left.toFloat(), 0f)
         container.translationY = lerp(miniRect.top.toFloat(), 0f) - winTop * s
         container.invalidateOutline()
+        morphEase = e
+        updateGhost(t)
     }
+
+    // ------------------------------------------------------------------ transition overlay
+    //
+    // The video lives inside the player fragment, whose alpha only reaches 1 a little way into
+    // the drag, and the mini player (card, glass) is drawn above it. So at the start of the drag
+    // the video was barely visible while the mini card faded away: it looked like the picture
+    // faded in one place and the video appeared in another.
+    //
+    // Fix: during the drag the video's first frame is drawn by an overlay in the sliding panel
+    // (above the mini player), with EXACTLY the container's transform, window and corner. It
+    // takes over from the mini card in the first few percent, then dissolves into the real video
+    // (same geometry underneath) once the player is fully opaque.
+
+    private var ghost: ImageView? = null
+    private var ghostPanel: FrameLayout? = null
+    private var ghostBitmap: Bitmap? = null
+    private var morphEase = 0f
+    private val ghostParentLoc = IntArray(2)
+    private val ghostPanelLoc = IntArray(2)
+
+    private fun findPanel(): FrameLayout? {
+        var v: View? = container
+        while (v != null) {
+            if (v.id == R.id.slidingPanel) return v as? FrameLayout
+            v = v.parent as? View
+        }
+        return null
+    }
+
+    private fun smooth(x: Float): Float {
+        val t = x.coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun createGhost(panel: FrameLayout): ImageView {
+        val view = ImageView(panel.context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP // same as the poster / video (zoom)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            pivotX = 0f
+            pivotY = 0f
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: Outline) {
+                    if (reveal.isEmpty) o.setRect(0, 0, v.width, v.height)
+                    else o.setRoundRect(reveal, revealRadius)
+                    o.alpha = 0.55f * morphEase // strength of the shadow
+                }
+            }
+        }
+        panel.addView(view, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.START))
+        ghost = view
+        ghostPanel = panel
+        return view
+    }
+
+    private fun updateGhost(p: Float) {
+        val bitmap = content?.frame
+        val parent = container.parent as? View
+        val panel = ghostPanel ?: findPanel()
+        if (bitmap == null || parent == null || panel == null || !isFull ||
+            p <= 0f || p >= 1f || container.width == 0 || container.height == 0
+        ) {
+            hideGhost()
+            return
+        }
+        val view = ghost ?: createGhost(panel)
+        val w = container.width
+        val h = container.height
+        if (view.width != w || view.height != h) {
+            val lp = view.layoutParams as FrameLayout.LayoutParams
+            lp.width = w
+            lp.height = h
+            view.layoutParams = lp
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+            )
+            view.layout(0, 0, w, h)
+        }
+        if (ghostBitmap !== bitmap) {
+            view.setImageBitmap(bitmap)
+            ghostBitmap = bitmap
+        }
+
+        // the container's own transform, expressed in the panel's coordinates
+        parent.getLocationOnScreen(ghostParentLoc)
+        panel.getLocationOnScreen(ghostPanelLoc)
+        view.translationX =
+            (ghostParentLoc[0] - ghostPanelLoc[0] + container.left) + container.translationX
+        view.translationY =
+            (ghostParentLoc[1] - ghostPanelLoc[1] + container.top) + container.translationY
+        view.scaleX = container.scaleX
+        view.scaleY = container.scaleY
+        view.invalidateOutline()
+
+        val arrive = smooth(p / GHOST_IN_END)
+        val leave = 1f - smooth((p - GHOST_OUT_START) / (GHOST_OUT_END - GHOST_OUT_START))
+        view.alpha = arrive * leave
+        view.visibility = View.VISIBLE
+        // above the mini player (GlassHelper gives it 9dp) like the square artwork's ghost
+        view.elevation = GHOST_Z_DP * density(view) + 8f * density(view) * morphEase
+        view.bringToFront()
+
+        // the mini card is only needed underneath while the overlay is arriving
+        val card = miniCard
+        if (card != null && arrive >= 1f) {
+            if (card.alpha != 0f) card.alpha = 0f
+            ghostCard = card
+        } else {
+            restoreGhostCard()
+        }
+    }
+
+    private var ghostCard: View? = null
+
+    private fun restoreGhostCard() {
+        ghostCard?.alpha = 1f
+        ghostCard = null
+    }
+
+    private fun hideGhost() {
+        ghost?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+        restoreGhostCard()
+    }
+
+    private fun density(v: View) = v.resources.displayMetrics.density
 
     // Last: everything it touches must already be initialised
     init {
@@ -775,5 +910,12 @@ class FullCoverController(
         private const val CAPTURE_DELAY_MS = 48L
         private const val CAPTURE_ATTEMPTS = 5
         private const val MAX_POSTER_WIDTH = 1080
+
+        // overlay: arrives over the mini card within the first 5% of the sheet's travel, stays
+        // until the player is fully opaque, then dissolves into the real video by 60%
+        private const val GHOST_IN_END = 0.05f
+        private const val GHOST_OUT_START = 0.25f
+        private const val GHOST_OUT_END = 0.60f
+        private const val GHOST_Z_DP = 14f // must stay above the 9dp of the mini player
     }
 }
