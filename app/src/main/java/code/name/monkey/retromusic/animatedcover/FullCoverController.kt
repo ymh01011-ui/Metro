@@ -72,13 +72,20 @@ class FullCoverController(
     private val container: View,
     private val videoView: PlayerView,
     private val covers: PlayerAlbumCoverFragment,
+    /**
+     * Where the background colours of [songId] come from: the video's first frame, or the cover
+     * art when [videoFrame] is null. Not called while a video's frame is still on its way, so
+     * the previous colours stay instead of flashing the cover's.
+     */
+    private val onColorSource: (songId: Long, videoFrame: Bitmap?) -> Unit,
 ) {
     private class Video(val albumId: Long, val url: String)
 
     /** What is inside the video container right now. */
     private class Content(val video: Video) {
         var player: ExoPlayer? = null
-        var hasPoster = false
+        var frame: Bitmap? = null // the saved first frame, once it is on the poster layer
+        val hasPoster get() = frame != null
         var hasFrame = false // the player has drawn its first frame
         var captured = false // playback may start: the first frame is saved (or not needed)
         var broken = false // the player failed
@@ -127,6 +134,7 @@ class FullCoverController(
         if (song.id == this.song?.id) return
         this.song = song
         select(song)
+        publishColorSource()
         invalidate()
     }
 
@@ -271,6 +279,7 @@ class FullCoverController(
         lastFrameTime = now
         syncContent()
         if (render(dt)) scheduleFrame()
+        publishColorSource()
     }
 
     // Runs right before every drawn frame, so a page that was just created or moved by the
@@ -397,6 +406,27 @@ class FullCoverController(
         return videoLevel != target || coversMoving || posterMoving || waiting || needsSync()
     }
 
+    // ------------------------------------------------------------------ background colours
+
+    private var publishedColors: String? = null
+
+    private fun publishColorSource() {
+        val current = song ?: return
+        val want = wanted
+        val shown = content?.takeIf { want != null && it.video.sameAs(want) }
+        val frame = want?.let { shown?.frame ?: posters.get(it.albumId) }
+        if (want != null && frame == null) {
+            // the frame is being read from disk or awaited from the player
+            val onItsWay = isWaiting() || want.albumId in postersLoading ||
+                (shown != null && shown.hasFrame && !shown.captured)
+            if (onItsWay) return
+        }
+        val source = if (want != null && frame != null) "video ${want.albumId}" else "cover ${current.id}"
+        if (source == publishedColors) return
+        publishedColors = source
+        onColorSource(current.id, frame)
+    }
+
     // ------------------------------------------------------------------ poster
 
     private fun loadPoster(albumId: Long) {
@@ -424,7 +454,7 @@ class FullCoverController(
         val bitmap = posters.get(target.video.albumId) ?: return
         posterView.setImageBitmap(bitmap)
         posterView.alpha = 1f
-        target.hasPoster = true
+        target.frame = bitmap
     }
 
     /** No saved frame for this video yet: take it from the player while it is still paused. */
@@ -461,7 +491,7 @@ class FullCoverController(
         if (!target.hasPoster) {
             posterView.alpha = 0f // the video is already showing this frame
             posterView.setImageBitmap(bitmap)
-            target.hasPoster = true
+            target.frame = bitmap
         }
         fragment.viewLifecycleOwner.lifecycleScope.launch {
             withContext(Dispatchers.IO) {
