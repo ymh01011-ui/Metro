@@ -113,6 +113,13 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     private var liquidTarget: CustomTarget<Bitmap>? = null
     private var liquidSongId: Long = -1L
 
+    // Its colours come from the video's first frame while a video is the cover, otherwise from
+    // the cover art (FullCoverController says which, see onColorSource)
+    private var coverArt: Bitmap? = null
+    private var coverArtSongId = -1L
+    private var coverColorsSongId = -1L // the song whose cover art should color the background
+    private var videoColors = false
+
     // Square cover <-> full-screen Apple Music video. Only exists in the portrait layout.
     private var fullCover: FullCoverController? = null
 
@@ -163,7 +170,24 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             container = container,
             videoView = video,
             covers = whichFragment(R.id.playerAlbumCoverFragment),
+            onColorSource = ::onColorSource,
         )
+    }
+
+    private fun onColorSource(songId: Long, videoFrame: Bitmap?) {
+        videoColors = videoFrame != null
+        coverColorsSongId = songId
+        if (videoFrame != null) {
+            _binding?.liquidBackground?.setArtwork(videoFrame)
+        } else {
+            showCoverColors()
+        }
+    }
+
+    private fun showCoverColors() {
+        // Without a video controller (landscape) the cover art always colors the background
+        if (fullCover != null && (videoColors || coverColorsSongId != coverArtSongId)) return
+        _binding?.liquidBackground?.setArtwork(coverArt)
     }
 
     private fun setUpSubFragments() {
@@ -777,25 +801,37 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     private fun updateLiquid() {
         val song = MusicPlayerRemote.currentSong
         if (song.id == liquidSongId) return
+        forgetCoverArt() // the old bitmap goes back to Glide's pool
         liquidTarget?.let { Glide.with(this).clear(it) }
         val target = object : CustomTarget<Bitmap>(256, 256) {
             override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) {
                 liquidSongId = song.id
-                _binding?.liquidBackground?.setArtwork(resource)
+                coverArt = resource
+                coverArtSongId = song.id
+                showCoverColors()
             }
 
             override fun onLoadFailed(errorDrawable: Drawable?) {
                 liquidSongId = -1L
-                _binding?.liquidBackground?.setArtwork(null)
+                coverArt = null
+                coverArtSongId = song.id
+                showCoverColors()
             }
 
-            override fun onLoadCleared(placeholder: Drawable?) {}
+            override fun onLoadCleared(placeholder: Drawable?) {
+                forgetCoverArt()
+            }
         }
         liquidTarget = target
         Glide.with(this)
             .asBitmap()
             .load(RetroGlideExtension.getSongModel(song))
             .into(target)
+    }
+
+    private fun forgetCoverArt() {
+        coverArt = null
+        coverArtSongId = -1L
     }
 
     private fun updateBlur() {
@@ -822,14 +858,15 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
 
     override fun onServiceConnected() {
         updateIsFavorite()
-        updateBlur()
+        // first the video: it decides what colors the background
         fullCover?.onSongChanged(MusicPlayerRemote.currentSong)
+        updateBlur()
     }
 
     override fun onPlayingMetaChanged() {
         updateIsFavorite()
-        updateBlur()
         fullCover?.onSongChanged(MusicPlayerRemote.currentSong)
+        updateBlur()
         queueAdapter?.setCurrent(MusicPlayerRemote.position)
         if (queueMode && panel == Panel.QUEUE) {
             (_binding?.queueRecyclerView?.layoutManager as? LinearLayoutManager)
@@ -920,6 +957,9 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         liquidTarget?.let { Glide.with(this).clear(it) }
         liquidTarget = null
         liquidSongId = -1L
+        forgetCoverArt()
+        coverColorsSongId = -1L
+        videoColors = false
         fullCover?.release()
         fullCover = null
         super.onDestroyView()
