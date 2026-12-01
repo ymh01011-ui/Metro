@@ -130,6 +130,24 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
 
     override fun onSheetProgress(progress: Float, miniCard: View?) {
         fullCover?.applySheetProgress(progress, miniCard)
+        val open = progress >= 1f
+        if (open != sheetOpen) {
+            sheetOpen = open
+            updateLiquidMotion()
+        }
+    }
+
+    // The liquid background is redrawn by the CPU on every tick. It used to run the whole time a
+    // song played, even with the player closed (hidden by alpha, but still "shown"), and while the
+    // sheet was dragged: after a few minutes the phone was busy / hot and the drag stuttered.
+    // Now it only moves while the player is fully open, on screen and playing.
+    private var sheetOpen = false
+    private var viewResumed = false
+
+    private fun updateLiquidMotion() {
+        _binding?.liquidBackground?.setPlaying(
+            viewResumed && sheetOpen && MusicPlayerRemote.isPlaying
+        )
     }
 
     override fun playerToolbar(): Toolbar {
@@ -945,7 +963,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     override fun onPlayStateChanged() {
         super.onPlayStateChanged()
         updateMotionState()
-        _binding?.liquidBackground?.setPlaying(MusicPlayerRemote.isPlaying)
+        updateLiquidMotion()
     }
 
     override fun onPause() {
@@ -953,7 +971,8 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         queueDragDropManager?.cancelDrag()
         lastRequest = null
         stopBackgroundMotion()
-        _binding?.liquidBackground?.setPlaying(false)
+        viewResumed = false
+        updateLiquidMotion()
         fullCover?.onPause()
     }
 
@@ -962,7 +981,8 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         PreferenceManager.getDefaultSharedPreferences(requireContext())
             .registerOnSharedPreferenceChangeListener(this)
         startBackgroundMotion()
-        _binding?.liquidBackground?.setPlaying(MusicPlayerRemote.isPlaying)
+        viewResumed = true
+        updateLiquidMotion()
         fullCover?.onResume()
     }
 
