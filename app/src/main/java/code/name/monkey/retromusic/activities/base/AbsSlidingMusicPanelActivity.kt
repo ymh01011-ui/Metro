@@ -103,6 +103,15 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
 
     var fromNotification = false
     private var windowInsets: WindowInsetsCompat? = null
+
+    // the insets the current peek height was computed with, and what it was computed for
+    private var peekInsetUsed: Int? = null
+    private var lastPeekHide = false
+    private var lastPeekBarVisible = true
+
+    /** The insets we were given, or (before the first callback) the ones the window has now. */
+    private fun currentInsets(): WindowInsetsCompat? =
+        windowInsets ?: ViewCompat.getRootWindowInsets(binding.root)
     protected val libraryViewModel by viewModel<LibraryViewModel>()
     private lateinit var bottomSheetBehavior: BottomSheetBehavior<FrameLayout>
     private lateinit var playerFragment: AbsPlayerFragment
@@ -256,6 +265,17 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
         setContentView(binding.root)
         binding.root.setOnApplyWindowInsetsListener { _, insets ->
             windowInsets = WindowInsetsCompat.toWindowInsetsCompat(insets)
+            // The peek height was computed with the insets known at that moment. When the app
+            // comes back, that can be before the real insets arrive (the fallback is the 3-button
+            // navigation bar's height), which left the mini player ~40dp too high for good.
+            val used = peekInsetUsed
+            if (used != null && used != windowInsets.getBottomInsets()) {
+                binding.root.post {
+                    if (!isFinishing && !isDestroyed) {
+                        hideBottomSheet(lastPeekHide, false, lastPeekBarVisible)
+                    }
+                }
+            }
             insets
         }
         chooseFragmentForTheme()
@@ -560,7 +580,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
         // stretched to the whole screen, and reading its height / margin gave a wrong shift
         // (the pill then sat higher than the circle).
         val pillHeight = miniPillHeight()
-        val peek = windowInsets.getBottomInsets() +
+        val peek = currentInsets().getBottomInsets() +
             dip(R.dimen.mini_player_height) + dip(R.dimen.bottom_nav_height)
         val miniCenter = xy[1] + parent.height - peek + GlassHelper.dp(this, 2) + pillHeight / 2f
         return navCenter - miniCenter
@@ -949,10 +969,14 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
         animate: Boolean = false,
         isBottomNavVisible: Boolean = navigationView.isVisible && navigationView is BottomNavigationView,
     ) {
-        val heightOfBar = windowInsets.getBottomInsets() + dip(R.dimen.mini_player_height)
+        val bottomInset = currentInsets().getBottomInsets()
+        peekInsetUsed = bottomInset
+        lastPeekHide = hide
+        lastPeekBarVisible = isBottomNavVisible
+        val heightOfBar = bottomInset + dip(R.dimen.mini_player_height)
         val heightOfBarWithTabs = heightOfBar + dip(R.dimen.bottom_nav_height)
         if (hide) {
-            bottomSheetBehavior.peekHeight = -windowInsets.getBottomInsets()
+            bottomSheetBehavior.peekHeight = -bottomInset
             bottomSheetBehavior.state = STATE_COLLAPSED
             libraryViewModel.setFabMargin(
                 this,
