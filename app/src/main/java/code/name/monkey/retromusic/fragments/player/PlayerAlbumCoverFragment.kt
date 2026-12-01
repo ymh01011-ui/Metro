@@ -22,7 +22,10 @@ import android.os.Bundle
 import android.view.View
 import androidx.annotation.ColorInt
 import androidx.core.animation.doOnEnd
+import androidx.core.os.BundleCompat
 import androidx.core.view.isVisible
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.PreferenceManager
 import androidx.viewpager.widget.ViewPager
@@ -77,49 +80,32 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
 
     var lyrics: Lyrics? = null
 
-    /**
-     * When true the cover pager keeps handling swipes and colors but draws nothing, because a
-     * full-screen cover is drawn behind it by the player fragment.
-     */
-    var invisiblePager: Boolean = false
-        set(value) {
-            if (field == value) return
-            field = value
-            val pager = _binding?.viewPager ?: return
-            val hiddenByLyrics = lyricsShown && PreferenceUtil.lyricsType == CoverLyricsType.REPLACE_COVER
-            if (value) {
-                // Hide at once: the caller restores the parent's alpha right after this, and an
-                // animated fade here made the cover reappear over the video for 300ms.
-                pager.animate().cancel()
-                pager.alpha = 0f
-            } else {
-                pager.animate().alpha(if (hiddenByLyrics) 0f else 1f).setDuration(300).start()
-            }
-        }
-
-    private var lyricsShown = false
+    /** Pages were created, moved or settled (see [forEachCoverPage]). */
+    var onCoverPagesChanged: (() -> Unit)? = null
 
     /**
-     * Songs for which this returns true get an empty page (their cover image is not drawn): a video
-     * takes the cover's place, so the cover must not show up while swiping to them.
+     * Calls [action] for every cover page that is currently laid out. [offset] is the page's
+     * distance from the centre in page widths (0 = centred, -1 / 1 = the neighbour pages).
      */
-    var hideCoverOf: ((Song) -> Boolean)? = null
-
-    /** Re-applies [hideCoverOf] to every page that currently exists. */
-    fun refreshPageCovers() {
+    fun forEachCoverPage(action: (song: Song, image: View, offset: Float) -> Unit) {
         val pager = _binding?.viewPager ?: return
-        val hide = hideCoverOf
-        val queue = MusicPlayerRemote.playingQueue
-        val step = (pager.width - pager.paddingLeft - pager.paddingRight + pager.pageMargin).toFloat()
+        val width = pager.width - pager.paddingLeft - pager.paddingRight
+        if (width <= 0) return
         for (i in 0 until pager.childCount) {
             val page = pager.getChildAt(i)
-            val img = page.findViewById<View>(R.id.player_image) ?: continue
-            // ViewPager lays page n out at paddingLeft + n * (clientWidth + margin)
-            val index = if (step > 0f) Math.round((page.left - pager.paddingLeft) / step) else -1
-            val song = queue.getOrNull(index)
-            val alpha = if (hide != null && song != null && hide(song)) 0f else 1f
-            if (img.alpha != alpha) img.alpha = alpha
+            if (page.width == 0) continue // not laid out yet: its position means nothing
+            val image = page.findViewById<View>(R.id.player_image) ?: continue
+            val song = songOfPage(page) ?: continue
+            action(song, image, (page.left - pager.paddingLeft - pager.scrollX) / width.toFloat())
         }
+    }
+
+    // Asked from the page's own fragment, so it can never be matched with the wrong song
+    private fun songOfPage(page: View): Song? {
+        val fragment = runCatching { FragmentManager.findFragment<Fragment>(page) }.getOrNull()
+        val args = (fragment as? AlbumCoverFragment)?.arguments ?: return null
+        // "song" = AlbumCoverFragment's argument key
+        return BundleCompat.getParcelable(args, "song", Song::class.java)
     }
 
     /** The big artwork of the page that is currently centred (used by the mini->full morph). */
@@ -283,13 +269,11 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
         binding.coverLyrics.isVisible = false
         binding.lyricsView.isVisible = false
         binding.viewPager.isVisible = true
-        lyricsShown = visible
-        val coverAlpha = if (invisiblePager) 0F else 1F
         val lyrics: View = if (PreferenceUtil.lyricsType == CoverLyricsType.REPLACE_COVER) {
-            ObjectAnimator.ofFloat(viewPager, View.ALPHA, if (visible) 0F else coverAlpha).start()
+            ObjectAnimator.ofFloat(viewPager, View.ALPHA, if (visible) 0F else 1F).start()
             lrcView
         } else {
-            ObjectAnimator.ofFloat(viewPager, View.ALPHA, coverAlpha).start()
+            ObjectAnimator.ofFloat(viewPager, View.ALPHA, 1F).start()
             binding.coverLyrics
         }
         ObjectAnimator.ofFloat(lyrics, View.ALPHA, if (visible) 1F else 0F).apply {
@@ -319,12 +303,12 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
             adapter = AlbumCoverPagerAdapter(parentFragmentManager, MusicPlayerRemote.playingQueue)
             setCurrentItem(MusicPlayerRemote.position, true)
             onPageSelected(MusicPlayerRemote.position)
-            post { refreshPageCovers() } // pages are created after the adapter is set
+            post { onCoverPagesChanged?.invoke() } // pages are created after the adapter is set
         }
     }
 
     override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
-        refreshPageCovers()
+        onCoverPagesChanged?.invoke()
     }
 
     override fun onPageSelected(position: Int) {
@@ -344,7 +328,7 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
     }
 
     override fun onPageScrollStateChanged(state: Int) {
-        refreshPageCovers()
+        onCoverPagesChanged?.invoke()
     }
 
 
