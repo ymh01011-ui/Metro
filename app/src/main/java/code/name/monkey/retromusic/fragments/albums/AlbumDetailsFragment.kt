@@ -907,6 +907,11 @@ class AlbumDetailsFragment : AbsMainActivityFragment(R.layout.fragment_album_det
             return
         }
 
+        // مفيش نتيجة محفوظة لسه: نفتح الصفحة فورًا بالغلاف العادي بدل ما نستنى نتيجة البحث على
+        // النت (كانت بتفضل شاشة سودة لحد ما البحث يخلص). لو لقينا فيديو بنحدّث الصفحة تحت.
+        isVideoAlbum = false
+        showAlbum(albumData)
+
         lifecycleScope.launch(Dispatchers.IO) {
             val lookup = try {
                 fetchAnimatedArtworkUrl(albumData)
@@ -941,10 +946,13 @@ class AlbumDetailsFragment : AbsMainActivityFragment(R.layout.fragment_album_det
             }
 
             withContext(Dispatchers.Main) {
-                if (_binding == null) return@withContext
-                isVideoAlbum = videoUrl != null
+                // مفيش فيديو (أو فشل البحث): الصفحة معروضة بالفعل بالغلاف العادي، مفيش حاجة نغيّرها
+                if (_binding == null || videoUrl == null) return@withContext
+                // لقينا فيديو: نحوّل الهيدر لنسخة الفيديو (الغلاف بيفضل ظاهر لحد ما الفيديو يجهز)
+                isVideoAlbum = true
+                albumTitleBottomInScrollContent = -1
                 showAlbum(albumData)
-                if (videoUrl != null) runWhenEnterSettled { setupVideoPlayer(videoUrl, albumId) }
+                runWhenEnterSettled { setupVideoPlayer(videoUrl, albumId) }
             }
         }
     }
