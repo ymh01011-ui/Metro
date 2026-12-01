@@ -1,12 +1,12 @@
 package code.name.monkey.retromusic.animatedcover
 
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Rect
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewOutlineProvider
-import android.widget.ImageView
+import android.view.ViewTreeObserver
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
@@ -20,97 +20,420 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.PlayerView
 import androidx.preference.PreferenceManager
 import code.name.monkey.retromusic.fragments.albums.AlbumDetailsFragment
+import code.name.monkey.retromusic.fragments.player.PlayerAlbumCoverFragment
 import code.name.monkey.retromusic.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 /**
- * Two looks for the player cover:
- *  - no video  -> the original square cover (this controller stays invisible);
- *  - video     -> the cover goes full screen and the muted looping video plays on it.
+ * The ONLY place that decides what the player cover looks like: the square covers inside the
+ * pager, or the full-screen looping video. Nothing else writes the alpha of either of them.
  *
- * While a video is active NO cover image is ever drawn by this controller: there is no static
- * image under the video any more. Between two songs the same player is reused, so the last video
- * frame simply stays on screen until the next video renders its first frame.
+ * The whole look comes from one number, the video's "presence" m (0..1):
+ *
+ *      m = videoLevel (animated)  x  how much of the screen shows pages that use this video (swipe)
+ *
+ *      m   0 ........... 0.5 ........... 1
+ *      covers  visible -> gone
+ *      video                  gone -> visible
+ *
+ * So a cover and the video can never be on screen at the same time, whatever happens: swipe,
+ * next button, queue open/close, a lookup that ends late, or all of them interrupting each other.
+ * Every change continues from the current value; nothing is ever restarted or jumps.
+ *
+ * What each song shows:
+ *  - no video / still searching  -> its square cover (an old video leaves right away);
+ *  - video already known         -> an empty stage for a moment, then the video; if it is slower
+ *                                   than [GRACE_MS] the cover shows until the video is ready;
+ *  - same video as the last song -> it just keeps playing, nothing moves;
+ *  - queue open                  -> the (small) cover.
  *
  * Videos are shared with the album page: same per-album cache entry, same on-disk ExoPlayer
- * cache and same background download, so an album loaded in one place never loads again in
- * the other, and nothing is re-downloaded after the app is closed.
- *
- * The container fades in only once the video has actually rendered its first frame, so the
- * original cover never flashes away for a video that fails to start.
+ * cache and same background download.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 class FullCoverController(
     private val fragment: Fragment,
     private val container: View,
-    /** Kept for the constructor signature only: it is permanently hidden (never shows a cover). */
-    private val image: ImageView,
     private val videoView: PlayerView,
-    private val onFullModeChanged: (Boolean) -> Unit,
-    /** Optional: first video frame (null = no frame, use the cover) and its album id. */
-    @Suppress("unused")
-    private val onFrame: (Bitmap?, Long) -> Unit = { _, _ -> },
+    private val covers: PlayerAlbumCoverFragment,
 ) {
-    private val context = image.context.applicationContext
+    private class Video(val albumId: Long, val url: String)
+
+    /** The video that is inside the player right now. */
+    private class Loaded(val video: Video, val player: ExoPlayer) {
+        var hasFrame = false
+        var broken = false
+    }
+
+    private val context = container.context.applicationContext
     private val resolver = AnimatedCoverResolver.get(context)
+    private var enabled = readEnabled()
 
-    private var player: ExoPlayer? = null
-    private var resolveJob: Job? = null
-    private var currentSongId = Long.MIN_VALUE
-    private var currentAlbumId = -1L
-    private var videoUrl: String? = null
-    private var isPlaying = false
+    // ---- what we want / what we have
+    private var song: Song? = null
+    private var wanted: Video? = null // the current song's video (null = show the cover)
+    private var loaded: Loaded? = null
+    private var graceUntil = 0L // until then a known video may keep the stage empty
+    private var lookupJob: Job? = null
+    private val failedAlbums = HashSet<Long>()
+
     private var resumed = false
-    private var fullMode = false
+    private var queueOpen = false
+    private var released = false
 
-    // While true (queue open) the video stays hidden and paused, whatever happens to the songs;
-    // when it ends the container fades back in only if the CURRENT song really has a video.
-    private var suppressed = false
+    // ---- animated values
+    private var videoLevel = 0f
+    private var onVideoPages = 1f // share of the screen showing pages that use the loaded video
+    private var presence = 0f // m
+    private val coverLevels = HashMap<Long, Float>() // song id -> level of its page's cover
 
-    private fun shouldPlay() = resumed && !suppressed
+    // ------------------------------------------------------------------ public
 
-    // Set when full mode was entered before the first frame (video already known/cached); if the
-    // frame never comes the container falls back to the normal square cover.
-    private var awaitingFrame = false
-    private val frameTimeout = Runnable {
-        if (awaitingFrame) {
-            awaitingFrame = false
-            dropVideo()
+    /** True while the full-screen video is (about to be) the cover of the current song. */
+    val isFull: Boolean
+        get() = !queueOpen && (isReady() || isWaiting())
+
+    /** Call when the current song changes (and once when the service connects). */
+    fun onSongChanged(song: Song) {
+        if (song.id == this.song?.id) return
+        this.song = song
+        select(song)
+        invalidate()
+    }
+
+    /** The user turned the setting on/off. */
+    fun refresh(song: Song) {
+        enabled = readEnabled()
+        failedAlbums.clear()
+        this.song = null
+        onSongChanged(song)
+    }
+
+    /** Queue / lyrics panel open: the small cover replaces the video. */
+    fun setQueueOpen(open: Boolean, animate: Boolean = true) {
+        if (queueOpen == open) return
+        queueOpen = open
+        if (!animate) {
+            videoLevel = videoTarget()
+            coverLevels.clear()
         }
+        updatePlayback()
+        applySheetMorph()
+        invalidate()
     }
 
-    private fun clearFrameWait() {
-        awaitingFrame = false
-        container.removeCallbacks(frameTimeout)
-    }
-
-    /** The video is already known: go full-screen right away instead of waiting for decoder start-up. */
-    private fun enterFullEarly() {
-        if (fullMode) return
-        awaitingFrame = true
-        container.removeCallbacks(frameTimeout)
-        container.postDelayed(frameTimeout, FRAME_TIMEOUT_MS)
-        setFullMode(true)
-    }
-
-    private val listener = object : Player.Listener {
-        override fun onRenderedFirstFrame() {
-            clearFrameWait()
-            setFullMode(true)
-        }
-
-        override fun onPlayerError(error: PlaybackException) {
-            // A dead link (404/403) is forgotten so it gets fetched again next time.
-            // Network errors keep the entry: the video may still be playable later/offline.
-            if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && currentAlbumId >= 0) {
-                AlbumDetailsFragment.sharedForget(context, currentAlbumId)
+    fun onResume() {
+        if (resumed) return
+        resumed = true
+        val current = song
+        if (current != null) {
+            val retry = failedAlbums.isNotEmpty() // the network may be back
+            failedAlbums.clear()
+            if (retry && wanted == null) select(current)
+            if (wanted != null) {
+                graceUntil = SystemClock.uptimeMillis() + GRACE_MS
+                coverLevels.remove(current.id) // start empty, without a visible fade
             }
-            dropVideo()
+        }
+        invalidate()
+    }
+
+    fun onPause() {
+        resumed = false
+        releasePlayer() // frees the decoder
+        videoLevel = 0f
+        render(0f)
+    }
+
+    fun release() {
+        released = true
+        covers.onCoverPagesChanged = null
+        container.removeCallbacks(frame)
+        container.removeOnAttachStateChangeListener(attachListener)
+        container.viewTreeObserver.removeOnPreDrawListener(preDraw)
+        lookupJob?.cancel()
+        lookupJob = null
+        miniCard = null
+        releasePlayer()
+    }
+
+    // ------------------------------------------------------------------ choosing the video
+
+    private fun select(song: Song) {
+        lookupJob?.cancel()
+        lookupJob = null
+        wanted = null
+        graceUntil = 0L
+
+        if (!enabled || song.albumId < 0 || song.albumId in failedAlbums) return
+
+        val url = AlbumDetailsFragment.sharedEntry(context, song.albumId)?.url
+        if (url != null) {
+            AlbumDetailsFragment.sharedEnsureDownloaded(context, song.albumId)
+            wanted = Video(song.albumId, url)
+            graceUntil = SystemClock.uptimeMillis() + GRACE_MS
+        } else if (!AlbumDetailsFragment.sharedKnownNoVideo(context, song.albumId)) {
+            lookup(song) // the cover stays on screen while searching
         }
     }
+
+    private fun lookup(song: Song) {
+        lookupJob = fragment.viewLifecycleOwner.lifecycleScope.launch {
+            val cover = resolver.resolve(song.title, song.artistName, song.albumName)
+                ?: return@launch
+            val master = cover.tallUrl ?: cover.squareUrl
+            val width = context.resources.displayMetrics.widthPixels
+            val variant = withContext(Dispatchers.IO) {
+                AlbumDetailsFragment.sharedResolveVariant(master, width)
+            }
+            if (this@FullCoverController.song?.id != song.id) return@launch
+            // Stores it in the album cache (the album page will see it) and starts the download.
+            val url = AlbumDetailsFragment.sharedStoreFound(context, song.albumId, variant)
+            wanted = Video(song.albumId, url)
+            invalidate()
+        }
+    }
+
+    private fun Video.sameAs(other: Video) = albumId == other.albumId || url == other.url
+
+    private fun isReady(): Boolean {
+        val want = wanted ?: return false
+        val have = loaded ?: return false
+        return have.hasFrame && !have.broken && have.video.sameAs(want)
+    }
+
+    private fun isWaiting() =
+        wanted != null && !isReady() && SystemClock.uptimeMillis() < graceUntil
+
+    /** A video is known for this song, so its page must not flash the cover. */
+    private fun expectsVideo(song: Song): Boolean {
+        if (!enabled || song.albumId < 0 || song.albumId in failedAlbums) return false
+        return AlbumDetailsFragment.sharedEntry(context, song.albumId)?.url != null
+    }
+
+    private fun usesLoadedVideo(song: Song): Boolean {
+        val video = loaded?.video ?: return false
+        return song.albumId == video.albumId ||
+            AlbumDetailsFragment.sharedEntry(context, song.albumId)?.url == video.url
+    }
+
+    // ------------------------------------------------------------------ frames
+
+    private var frameScheduled = false
+    private var lastFrameTime = 0L
+
+    private val frame = Runnable {
+        frameScheduled = false
+        if (released) return@Runnable
+        val now = SystemClock.uptimeMillis()
+        // capped: a slow frame (decoder start-up) must not make the fade jump
+        val dt = (now - lastFrameTime).coerceIn(0L, MAX_FRAME_MS).toFloat()
+        lastFrameTime = now
+        syncPlayer()
+        if (render(dt)) scheduleFrame()
+    }
+
+    // Runs right before every drawn frame, so a page that was just created or moved by the
+    // finger already has the right alpha the first time it is seen.
+    private val preDraw = ViewTreeObserver.OnPreDrawListener {
+        if (!released && render(0f)) invalidate()
+        true
+    }
+
+    // The listener lives exactly as long as the view is in a window (a fragment's view is
+    // detached before onDestroyView, too late to unregister from release() alone)
+    private val attachListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            v.viewTreeObserver.addOnPreDrawListener(preDraw)
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {
+            v.viewTreeObserver.removeOnPreDrawListener(preDraw)
+        }
+    }
+
+    private fun invalidate() {
+        if (released || frameScheduled) return
+        lastFrameTime = SystemClock.uptimeMillis()
+        scheduleFrame()
+    }
+
+    private fun scheduleFrame() {
+        if (frameScheduled) return
+        frameScheduled = true
+        container.postOnAnimation(frame)
+    }
+
+    private fun videoTarget() = if (!queueOpen && isReady()) 1f else 0f
+
+    private fun approach(value: Float, target: Float, dt: Float, duration: Float): Float =
+        if (value < target) (value + dt / duration).coerceAtMost(target)
+        else (value - dt / duration).coerceAtLeast(target)
+
+    /** 0 up to the middle, then a smooth ramp to 1. */
+    private fun upperHalf(x: Float): Float {
+        val t = ((x - 0.5f) * 2f).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /** Advances every value by [dt] ms and draws it. Returns true while something is moving. */
+    private fun render(dt: Float): Boolean {
+        // 1) where the swipe is
+        var pages = 0
+        var share = 0f
+        var coverOnScreen = false
+        covers.forEachCoverPage { pageSong, _, offset ->
+            pages++
+            val visible = (1f - abs(offset)).coerceAtLeast(0f)
+            if (usesLoadedVideo(pageSong)) share += visible
+            if (visible > 0f && (coverLevels[pageSong.id] ?: 0f) > 0f) coverOnScreen = true
+        }
+        if (pages > 0) onVideoPages = share.coerceAtMost(1f)
+
+        // 2) the video's level
+        val target = videoTarget()
+        // The first half of the way up shows nothing but the covers leaving: skip it when there
+        // is no cover to leave, so the video does not arrive late.
+        if (target == 1f && videoLevel < 0.5f && pages > 0 && !coverOnScreen) videoLevel = 0.5f
+        // Swiped completely away: it is invisible already, so the next video need not wait.
+        if (target == 0f && pages > 0 && onVideoPages <= 0f) videoLevel = 0f
+        videoLevel = approach(
+            videoLevel, target, dt, if (target > videoLevel) VIDEO_IN_MS else VIDEO_OUT_MS
+        )
+
+        presence = videoLevel * onVideoPages
+        val videoAlpha = upperHalf(presence)
+        val coverGate = upperHalf(1f - presence)
+        if (container.alpha != videoAlpha) container.alpha = videoAlpha
+
+        // 3) the covers
+        var coversMoving = false
+        val currentId = song?.id
+        val ready = isReady()
+        val waiting = isWaiting()
+        covers.forEachCoverPage { pageSong, image, offset ->
+            val old = coverLevels[pageSong.id]
+            val wantedLevel: Float = when {
+                queueOpen -> 1f
+                pageSong.id != currentId -> if (expectsVideo(pageSong)) 0f else 1f
+                // the gate hides it first; only then is its level dropped
+                ready -> if (coverGate == 0f) 0f else old ?: 0f
+                waiting -> 0f
+                else -> 1f
+            }
+            val level = when {
+                // new page, or nobody can see the change: no animation needed
+                old == null || coverGate == 0f || abs(offset) >= 1f -> wantedLevel
+                else -> approach(old, wantedLevel, dt, COVER_FADE_MS)
+            }
+            coverLevels[pageSong.id] = level
+            if (level != wantedLevel) coversMoving = true
+            val alpha = level * coverGate
+            if (image.alpha != alpha) image.alpha = alpha
+        }
+
+        val active = isFull || videoAlpha > 0f
+        if (active != morphActive) applySheetMorph()
+
+        return videoLevel != target || coversMoving || waiting || playerNeedsSync()
+    }
+
+    // ------------------------------------------------------------------ player
+
+    private fun playerNeedsSync(): Boolean {
+        val want = wanted
+        val have = loaded
+        // the player is only changed while the video is completely invisible
+        if (videoLevel > 0f) return false
+        if (have != null && (have.broken || want == null)) return true
+        return resumed && want != null && (have == null || !have.video.sameAs(want))
+    }
+
+    private fun syncPlayer() {
+        if (!playerNeedsSync()) {
+            updatePlayback()
+            return
+        }
+        releasePlayer()
+        val want = wanted ?: return
+        if (resumed) startVideo(want)
+    }
+
+    private fun updatePlayback() {
+        val have = loaded ?: return
+        val play = resumed && (!queueOpen || videoLevel > 0f)
+        if (have.player.playWhenReady != play) have.player.playWhenReady = play
+    }
+
+    private fun startVideo(video: Video) {
+        // Small buffers: the clip is short, muted and looped.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(2_000, 10_000, 500, 1_000)
+            .build()
+        // A fresh player for every video: a late event from the previous one can never be
+        // mistaken for the new video's first frame.
+        val exo = ExoPlayer.Builder(context).setLoadControl(loadControl).build()
+        exo.volume = 0f
+        exo.repeatMode = Player.REPEAT_MODE_ONE
+        exo.trackSelectionParameters = exo.trackSelectionParameters
+            .buildUpon()
+            .setMaxVideoSize(1080, 1920)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+            .build()
+        val entry = Loaded(video, exo)
+        exo.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (loaded !== entry) return
+                entry.hasFrame = true
+                invalidate()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (loaded === entry) onVideoFailed(entry, error)
+            }
+        })
+        loaded = entry
+        videoView.player = exo
+        val source = HlsMediaSource.Factory(AlbumDetailsFragment.sharedCacheFactory(context))
+            .createMediaSource(MediaItem.fromUri(video.url))
+        exo.setMediaSource(source)
+        exo.prepare()
+        updatePlayback()
+    }
+
+    private fun onVideoFailed(entry: Loaded, error: PlaybackException) {
+        entry.broken = true // fades out (if visible), then the player is freed
+        val albumId = entry.video.albumId
+        // A dead link (404/403) is forgotten so it gets fetched again next time.
+        // Network errors keep the entry: the video may still be playable later/offline.
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+            AlbumDetailsFragment.sharedForget(context, albumId)
+        }
+        failedAlbums.add(albumId)
+        song?.let { current ->
+            if (current.albumId == albumId || wanted?.sameAs(entry.video) == true) {
+                failedAlbums.add(current.albumId)
+                wanted = null // the cover comes back
+            }
+        }
+        invalidate()
+    }
+
+    private fun releasePlayer() {
+        val have = loaded ?: return
+        loaded = null
+        videoView.player = null
+        have.player.release()
+    }
+
+    private fun readEnabled(): Boolean =
+        PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_KEY, true)
+
+    // ------------------------------------------------------------------ mini player <-> full
 
     // While the sheet opens, the WHOLE cover (video + fade) is scaled down uniformly to the mini
     // player's artwork and grows with the drag until it is 1:1 (Apple Music style). A centered
@@ -121,51 +444,42 @@ class FullCoverController(
     private var revealRadius = 0f
     private val loc = IntArray(2)
     private val loc2 = IntArray(2)
-
-    val isFull: Boolean get() = fullMode
-
-    init {
-        // The cover image under the video is gone for good: nothing may show through the video
-        image.setImageDrawable(null)
-        image.visibility = View.GONE
-        // No black shutter between two videos: the previous frame stays until the next one renders
-        videoView.setShutterBackgroundColor(Color.TRANSPARENT)
-        videoView.setKeepContentOnPlayerReset(true)
-        container.alpha = 0f
-        container.pivotX = 0f
-        container.pivotY = 0f
-        container.clipToOutline = true
-        container.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(v: View, o: Outline) {
-                if (reveal.isEmpty) o.setRect(0, 0, v.width, v.height)
-                else o.setRoundRect(reveal, revealRadius)
-            }
-        }
-    }
+    private var sheetProgress = 1f
+    private var miniCard: View? = null
+    private var morphActive = false
 
     /**
      * [p]: 0 = mini player, 1 = fully open. [miniCard]: the mini player's artwork card, used to
      * start the video exactly where that card is (may be null).
      */
     fun applySheetProgress(p: Float, miniCard: View?) {
+        sheetProgress = p
+        this.miniCard = miniCard
+        applySheetMorph()
+    }
+
+    private fun applySheetMorph() {
+        val p = sheetProgress
+        val card = miniCard
         val w = container.width
         val h = container.height
         val density = container.resources.displayMetrics.density
+        morphActive = isFull || container.alpha > 0f
 
         // Remember where the mini card is, relative to the container's LAYOUT origin (its parent's
         // screen position + left/top, so our own scale/translation never feed back into it).
         // Only while the card is shown: afterwards the remembered rect is used.
         val parent = container.parent as? View
-        if (miniCard != null && miniCard.width > 0 && miniCard.isShown && parent != null && w > 0) {
+        if (card != null && card.width > 0 && card.isShown && parent != null && w > 0) {
             parent.getLocationOnScreen(loc)
-            miniCard.getLocationOnScreen(loc2)
+            card.getLocationOnScreen(loc2)
             val l = loc2[0] - loc[0] - container.left
             val t = loc2[1] - loc[1] - container.top
-            miniRect.set(l, t, l + miniCard.width, t + miniCard.height)
+            miniRect.set(l, t, l + card.width, t + card.height)
             hasMiniRect = true
         }
 
-        if (!fullMode || p >= 1f || w == 0 || h == 0) {
+        if (!morphActive || p >= 1f || w == 0 || h == 0) {
             if (container.scaleX != 1f || container.translationX != 0f || container.translationY != 0f) {
                 container.scaleX = 1f
                 container.scaleY = 1f
@@ -211,202 +525,39 @@ class FullCoverController(
         container.invalidateOutline()
     }
 
-    /** Call when the current song changes (and once when the service connects). */
-    fun onSongChanged(song: Song) {
-        if (song.id == currentSongId) return
-        currentSongId = song.id
-        currentAlbumId = song.albumId
-
-        resolveJob?.cancel()
-        resolveJob = null
-        clearFrameWait()
-
-        if (!isEnabled() || song.albumId < 0) {
-            dropVideo()
-            return
-        }
-
-        val knownUrl = AlbumDetailsFragment.sharedEntry(context, song.albumId)?.url
-        when {
-            knownUrl != null -> {
-                // Already known (from the album page or an earlier play): use the shared cache.
-                AlbumDetailsFragment.sharedEnsureDownloaded(context, song.albumId)
-                // Same video as before (next song of the same album): keep playing, no reload.
-                if (knownUrl == videoUrl && player != null) return
-                // Otherwise the SAME player gets the new source: the last frame of the previous
-                // video stays visible until the new first frame, no cover image in between.
-                videoUrl = knownUrl
-                if (resumed) {
-                    startVideo()
-                    enterFullEarly() // no square-cover phase while the decoder starts
-                }
-            }
-            AlbumDetailsFragment.sharedKnownNoVideo(context, song.albumId) -> dropVideo()
-            else -> {
-                // Looking up: the previous video (if any) freezes on its last frame, so the full
-                // cover never flashes out and no cover image is drawn. It is dropped only once
-                // we know there is no video for this song.
-                videoUrl = null
-                player?.playWhenReady = false
-                lookup(song)
+    // Last: everything it touches must already be initialised
+    init {
+        // No black shutter before a video's first frame
+        videoView.setShutterBackgroundColor(Color.TRANSPARENT)
+        container.alpha = 0f
+        container.pivotX = 0f
+        container.pivotY = 0f
+        container.clipToOutline = true
+        container.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) {
+                if (reveal.isEmpty) o.setRect(0, 0, v.width, v.height)
+                else o.setRoundRect(reveal, revealRadius)
             }
         }
+        container.addOnAttachStateChangeListener(attachListener)
+        if (container.isAttachedToWindow) attachListener.onViewAttachedToWindow(container)
+        covers.onCoverPagesChanged = { invalidate() }
     }
-
-    /**
-     * True when [song] has (or is about to get) a video, so its cover must not be drawn anywhere,
-     * e.g. on the page that slides in while the user swipes to it.
-     */
-    fun expectsVideo(song: Song): Boolean {
-        if (!isEnabled() || song.albumId < 0) return false
-        // The current song: only while its video is really expected (not dropped / not looked up)
-        if (song.id == currentSongId) return videoUrl != null
-        return AlbumDetailsFragment.sharedEntry(context, song.albumId)?.url != null
-    }
-
-    /** The user turned the setting on/off. */
-    fun refresh(song: Song) {
-        currentSongId = Long.MIN_VALUE
-        onSongChanged(song)
-    }
-
-    fun setPlaying(playing: Boolean) {
-        isPlaying = playing
-        player?.playWhenReady = shouldPlay()
-    }
-
-    /**
-     * Queue open: hide + pause the video (Apple Music shows the small static artwork instead).
-     * Closing it brings the video back only if the current song has one.
-     */
-    fun setSuppressed(value: Boolean, animate: Boolean = true) {
-        if (suppressed == value) return
-        suppressed = value
-        container.animate().cancel()
-        val target = if (fullMode && !value) 1f else 0f
-        if (animate) container.animate().alpha(target).setDuration(FADE_MS).start()
-        else container.alpha = target
-        player?.playWhenReady = shouldPlay()
-        if (!value && videoUrl != null && player == null && resumed) startVideo()
-    }
-
-    fun onResume(playing: Boolean) {
-        resumed = true
-        isPlaying = playing
-        if (videoUrl != null && player == null) {
-            startVideo()
-        } else {
-            player?.playWhenReady = shouldPlay()
-        }
-    }
-
-    fun onPause() {
-        resumed = false
-        releasePlayer() // frees the decoder; the container stays as it is
-    }
-
-    fun release() {
-        clearFrameWait()
-        resolveJob?.cancel()
-        resolveJob = null
-        releasePlayer()
-        container.animate().cancel()
-    }
-
-    // ------------------------------------------------------------------ lookup
-
-    private fun lookup(song: Song) {
-        resolveJob = fragment.viewLifecycleOwner.lifecycleScope.launch {
-            val cover = resolver.resolve(song.title, song.artistName, song.albumName)
-            if (cover == null) {
-                if (currentSongId == song.id) dropVideo()
-                return@launch
-            }
-            if (currentSongId != song.id) return@launch
-            val master = cover.tallUrl ?: cover.squareUrl
-            val width = context.resources.displayMetrics.widthPixels
-            val variant = withContext(Dispatchers.IO) {
-                AlbumDetailsFragment.sharedResolveVariant(master, width)
-            }
-            if (currentSongId != song.id) return@launch
-            // Stores it in the album cache (the album page will see it) and starts the download.
-            videoUrl = AlbumDetailsFragment.sharedStoreFound(context, song.albumId, variant)
-            if (resumed) startVideo()
-        }
-    }
-
-    // ------------------------------------------------------------------ modes
-
-    private fun setFullMode(full: Boolean) {
-        if (fullMode == full) return
-        fullMode = full
-        container.animate().cancel()
-        val anim = container.animate().alpha(if (full && !suppressed) 1f else 0f).setDuration(FADE_MS)
-        // Once the container has faded out the (now useless) player is released
-        if (!full) anim.withEndAction { if (!fullMode && videoUrl == null) releasePlayer() }
-        anim.start()
-        onFullModeChanged(full)
-    }
-
-    /** There is no video for the current song: fade the container out, then free the player. */
-    private fun dropVideo() {
-        clearFrameWait()
-        videoUrl = null
-        player?.playWhenReady = false
-        if (fullMode) setFullMode(false) // releases the player when the fade ends
-        else releasePlayer()
-    }
-
-    // ------------------------------------------------------------------ player
-
-    private fun startVideo() {
-        val url = videoUrl ?: return
-        val exo = player ?: createPlayer().also {
-            player = it
-            videoView.player = it
-        }
-        val source = HlsMediaSource.Factory(AlbumDetailsFragment.sharedCacheFactory(context))
-            .createMediaSource(MediaItem.fromUri(url))
-        exo.setMediaSource(source)
-        exo.prepare()
-        exo.playWhenReady = shouldPlay()
-    }
-
-    private fun createPlayer(): ExoPlayer {
-        // Small buffers: the clip is short, muted and looped.
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(2_000, 10_000, 500, 1_000)
-            .build()
-        return ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
-            volume = 0f
-            repeatMode = Player.REPEAT_MODE_ONE
-            trackSelectionParameters = trackSelectionParameters
-                .buildUpon()
-                .setMaxVideoSize(1080, 1920)
-                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                .build()
-            addListener(listener)
-        }
-    }
-
-    private fun releasePlayer() {
-        videoView.player = null
-        player?.let {
-            it.removeListener(listener)
-            it.release()
-        }
-        player = null
-    }
-
-    private fun isEnabled(): Boolean =
-        PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_KEY, true)
 
     companion object {
         /** SharedPreferences key (boolean, default true) for the settings switch. */
         const val PREF_KEY = "animated_cover_enabled"
-        private const val FADE_MS = 350L
 
-        // How long full mode may wait for the first frame before giving up on the video
-        private const val FRAME_TIMEOUT_MS = 4_000L
+        // videoLevel 0 -> 1: first half the cover leaves, second half the video arrives
+        private const val VIDEO_IN_MS = 520f
+        private const val VIDEO_OUT_MS = 380f
+
+        // a cover appearing (or leaving) on its own, with no video involved
+        private const val COVER_FADE_MS = 240f
+
+        // how long a known video may keep the stage empty before the cover is shown instead
+        private const val GRACE_MS = 1_000L
+
+        private const val MAX_FRAME_MS = 32L
     }
 }
