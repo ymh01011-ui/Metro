@@ -721,7 +721,7 @@ object PreferenceUtil {
 
     /** How late the lyrics are shown (ms): for sound that comes out later than the player says. */
     val lyricsOffsetMs: Int
-        get() = sharedPreferences.getInt(LYRICS_OFFSET, 0)
+        get() = sharedPreferences.getInt("lyrics_offset_ms", 0)
 
     val circlePlayButton
         get() = sharedPreferences.getBoolean(CIRCLE_PLAY_BUTTON, false)
