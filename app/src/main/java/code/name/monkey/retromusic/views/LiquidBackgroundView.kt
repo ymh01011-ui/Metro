@@ -65,7 +65,12 @@ class LiquidBackgroundView @JvmOverloads constructor(
     private var pixels = IntArray(0)
     private var scratch = IntArray(0)
 
-    private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
+    // The saturation is applied once to the cover (see saturate), not to every drawn layer on
+    // every frame: a colour filter makes the CPU rasteriser slow, and the colour matrix is linear,
+    // so doing it before the rotate / scale gives the same picture. No anti-aliasing or dither:
+    // the edges of the layers are blurred away anyway.
+    private val layerPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val saturationPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(SATURATION) })
     }
     private val fillPaint = Paint()
@@ -221,7 +226,7 @@ class LiquidBackgroundView @JvmOverloads constructor(
         c.drawPaint(fillPaint)
 
         bmp.getPixels(pixels, 0, sw, 0, 0, sw, sh)
-        // Two box passes per axis == triangular kernel of radius 20.
+        // Two box passes per axis == triangular kernel of radius 2 * BLUR_HALF (the same blur, relative to the picture, as 20 at 128 px).
         boxPass(pixels, scratch, sw, sh, BLUR_HALF, true)
         boxPass(scratch, pixels, sw, sh, BLUR_HALF, true)
         boxPass(pixels, scratch, sw, sh, BLUR_HALF, false)
@@ -271,16 +276,30 @@ class LiquidBackgroundView @JvmOverloads constructor(
     private fun prepare(src: Bitmap): Bitmap? {
         if (src.isRecycled) return null
         val copy = src.copy(Bitmap.Config.ARGB_8888, false) ?: return null
-        if (copy.height <= MAX_ART_HEIGHT) return copy
-        val newW = (copy.width * MAX_ART_HEIGHT.toFloat() / copy.height).roundToInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(copy, newW, MAX_ART_HEIGHT, true)
+        val sized = if (copy.height <= MAX_ART_HEIGHT) {
+            copy
+        } else {
+            val newW = (copy.width * MAX_ART_HEIGHT.toFloat() / copy.height).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(copy, newW, MAX_ART_HEIGHT, true).also { copy.recycle() }
+        }
+        return saturate(sized).also { sized.recycle() }
+    }
+
+    /** The oversaturation of the look, done once per cover instead of once per layer per frame. */
+    private fun saturate(src: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(src, 0f, 0f, saturationPaint)
+        return out
     }
 
     private companion object {
-        const val RENDER_DIM = 128
+        // The picture is drawn small and blurred by the CPU every frame, then scaled up to the
+        // screen. It is blurred so much that 64 px look the same as 128 px did, for a quarter of
+        // the pixels. BLUR_HALF is scaled with it (10 of 128 == 5 of 64): same blur on screen.
+        const val RENDER_DIM = 64
         const val OVERSCAN = 1.3f
         const val SATURATION = 2.5f
-        const val BLUR_HALF = 10
+        const val BLUR_HALF = 5
         const val FRAME_MS = 50L
         const val CROSSFADE_MS = 1000L
         const val MAX_ART_HEIGHT = 256
