@@ -39,6 +39,7 @@ class LiquidBackgroundView @JvmOverloads constructor(
         set(value) {
             if (field != value) {
                 field = value
+                frameDirty = true
                 invalidate()
             }
         }
@@ -47,6 +48,7 @@ class LiquidBackgroundView @JvmOverloads constructor(
     var scrimAlpha: Float = 0.32f
         set(value) {
             field = value.coerceIn(0f, 1f)
+            frameDirty = true
             invalidate()
         }
 
@@ -61,16 +63,31 @@ class LiquidBackgroundView @JvmOverloads constructor(
     private var playing = false
     private var running = false
 
-    private var work: Bitmap? = null
-    private var workCanvas: Canvas? = null
+    // The CPU draws a new picture only every RENDER_MS. Every screen frame the GPU mixes the two
+    // latest pictures (older -> newer), so the colours move continuously instead of in steps.
+    // Stepping showed because the picture is small and slow: between two renders a colour changes
+    // by less than one level, and 8 bits can only show that as a jump.
+    private class Frame(val bitmap: Bitmap) {
+        val canvas = Canvas(bitmap)
+    }
+
+    private var older: Frame? = null
+    private var newer: Frame? = null
+    private var spare: Frame? = null
+    private var frameW = 0
+    private var frameH = 0
+    private var renderedAt = 0L // timeMs of the newer picture
+    private var shownMix = 1f // how far the older -> newer mix had got (kept while paused)
+    private var frameDirty = true
     private var pixels = IntArray(0)
     private var scratch = IntArray(0)
 
     // The saturation is applied once to the cover (see saturate), not to every drawn layer on
     // every frame: a colour filter makes the CPU rasteriser slow, and the colour matrix is linear,
-    // so doing it before the rotate / scale gives the same picture. No anti-aliasing or dither:
-    // the edges of the layers are blurred away anyway.
-    private val layerPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    // so doing it before the rotate / scale gives the same picture. Anti-aliasing stays on: the
+    // layers turn slowly, and without it a pixel on a layer's edge flips on or off as the edge
+    // passes, which the blur turns into a small twitch in the colours.
+    private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val saturationPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(SATURATION) })
     }
@@ -79,20 +96,25 @@ class LiquidBackgroundView @JvmOverloads constructor(
     private val matrix = Matrix()
     private val dst = RectF()
 
-    private val ticker = object : Runnable {
-        override fun run() {
-            if (!running) return
-            val now = SystemClock.uptimeMillis()
-            timeMs += now - lastTick
-            lastTick = now
-            invalidate()
-            postDelayed(this, FRAME_MS)
-        }
+    // One draw every second screen frame (30 fps on a 60 Hz screen): the mix of the two pictures
+    // is smooth at that rate, and the rest of the screen is not redrawn more often than needed.
+    private var tickPending = false
+    private val tick = Runnable {
+        tickPending = false
+        if (running) invalidate()
+    }
+    private val hop = Runnable { if (running) postOnAnimation(tick) }
+
+    private fun scheduleNext() {
+        if (tickPending) return
+        tickPending = true
+        postOnAnimation(hop)
     }
 
     /** Call whenever the song changes. Pass the cover bitmap (it is copied). */
     fun setArtwork(bitmap: Bitmap?, animate: Boolean = true) {
         val prepared = bitmap?.let { prepare(it) }
+        frameDirty = true
         crossfadeAnimator?.cancel()
         val old = active
         active = prepared
@@ -110,6 +132,8 @@ class LiquidBackgroundView @JvmOverloads constructor(
                     override fun onAnimationEnd(animation: Animator) {
                         previous = null
                         crossfade = 1f
+                        frameDirty = true // the last picture was drawn with the fade not finished
+                        invalidate()
                     }
                 })
                 start()
@@ -134,10 +158,16 @@ class LiquidBackgroundView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        running = false
-        removeCallbacks(ticker)
+        stopTicks()
         crossfadeAnimator?.cancel()
         super.onDetachedFromWindow()
+    }
+
+    private fun stopTicks() {
+        running = false
+        tickPending = false
+        removeCallbacks(hop)
+        removeCallbacks(tick)
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
@@ -157,10 +187,9 @@ class LiquidBackgroundView @JvmOverloads constructor(
         if (shouldRun && !running) {
             running = true
             lastTick = SystemClock.uptimeMillis()
-            postDelayed(ticker, FRAME_MS)
+            invalidate()
         } else if (!shouldRun && running) {
-            running = false
-            removeCallbacks(ticker)
+            stopTicks()
         }
     }
 
@@ -173,6 +202,10 @@ class LiquidBackgroundView @JvmOverloads constructor(
             return
         }
 
+        val now = SystemClock.uptimeMillis()
+        if (running) timeMs += now - lastTick
+        lastTick = now
+
         val aspect = w.toFloat() / h
         val sw: Int
         val sh: Int
@@ -183,8 +216,16 @@ class LiquidBackgroundView @JvmOverloads constructor(
             sw = (RENDER_DIM * aspect).roundToInt().coerceAtLeast(1)
             sh = RENDER_DIM
         }
-        ensureWork(sw, sh)
-        renderFrame(sw, sh)
+        ensureFrames(sw, sh)
+
+        // A new picture: when there is none yet, when something about it changed, during the
+        // cover change (every frame, so the fade is smooth), and then every RENDER_MS
+        val crossfading = crossfade < 1f
+        if (newer == null || frameDirty || crossfading ||
+            (running && timeMs - renderedAt >= RENDER_MS)
+        ) {
+            renderNext(sw, sh)
+        }
 
         // The blurred result is drawn 1.3x larger, centered, to hide blur edges.
         val bw = w * OVERSCAN
@@ -192,25 +233,54 @@ class LiquidBackgroundView @JvmOverloads constructor(
         val left = -(bw - w) / 2f
         val top = -(bh - h) / 2f
         dst.set(left, top, left + bw, top + bh)
-        canvas.drawBitmap(work!!, null, dst, outPaint)
+
+        val a = older
+        val b = newer ?: return
+        if (running) {
+            shownMix = ((timeMs - renderedAt) / RENDER_MS.toFloat()).coerceIn(0f, 1f)
+        }
+        val mix = if (a == null || crossfading) 1f else shownMix
+        outPaint.alpha = 255
+        if (mix < 1f && a != null) {
+            canvas.drawBitmap(a.bitmap, null, dst, outPaint)
+            outPaint.alpha = (mix * 255f).roundToInt().coerceIn(0, 255)
+        }
+        canvas.drawBitmap(b.bitmap, null, dst, outPaint)
+        outPaint.alpha = 255
 
         if (isLightTheme) canvas.drawColor(Color.argb(153, 255, 255, 255))
+        if (running) scheduleNext()
     }
 
-    private fun ensureWork(sw: Int, sh: Int) {
-        val cur = work
-        if (cur != null && cur.width == sw && cur.height == sh) return
-        cur?.recycle()
-        val bmp = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
-        work = bmp
-        workCanvas = Canvas(bmp)
+    private fun ensureFrames(sw: Int, sh: Int) {
+        if (frameW == sw && frameH == sh) return
+        older?.bitmap?.recycle()
+        newer?.bitmap?.recycle()
+        spare?.bitmap?.recycle()
+        older = null
+        newer = null
+        spare = null
+        frameW = sw
+        frameH = sh
         pixels = IntArray(sw * sh)
         scratch = IntArray(sw * sh)
     }
 
-    private fun renderFrame(sw: Int, sh: Int) {
-        val bmp = work ?: return
-        val c = workCanvas ?: return
+    /** Draws the picture for the current time into the spare frame; it becomes the newer one. */
+    private fun renderNext(sw: Int, sh: Int) {
+        val target = spare ?: Frame(Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888))
+        renderFrame(target, sw, sh)
+        spare = older
+        older = newer
+        newer = target
+        renderedAt = timeMs
+        frameDirty = false
+        if (older == null) shownMix = 1f else if (!running) shownMix = 1f
+    }
+
+    private fun renderFrame(frame: Frame, sw: Int, sh: Int) {
+        val bmp = frame.bitmap
+        val c = frame.canvas
         c.drawColor(Color.BLACK)
 
         // Three layers, each turning a full circle at a different speed/direction.
@@ -303,7 +373,7 @@ class LiquidBackgroundView @JvmOverloads constructor(
         const val OVERSCAN = 1.3f
         const val SATURATION = 2.5f
         const val BLUR_HALF = 5
-        const val FRAME_MS = 50L
+        const val RENDER_MS = 100L // a new picture this often; the screen mixes them in between
         const val CROSSFADE_MS = 1000L
         const val MAX_ART_HEIGHT = 256
         const val SCRIM_LIGHT = 0x0DFFFFFF
@@ -326,8 +396,12 @@ class LiquidBackgroundView @JvmOverloads constructor(
                     bs += p and 0xFF
                 }
                 for (i in 0 until len) {
-                    dst[base + i * step] =
-                        (0xFF shl 24) or ((rs / div) shl 16) or ((gs / div) shl 8) or (bs / div)
+                    // rounded, not cut off: four passes that each lose up to one level also drift
+                    // darker and flicker by one level as the picture changes slowly
+                    val half = div / 2
+                    dst[base + i * step] = (0xFF shl 24) or
+                        (((rs + half) / div) shl 16) or (((gs + half) / div) shl 8) or
+                        ((bs + half) / div)
                     val add = src[base + min(i + radius + 1, len - 1) * step]
                     val rem = src[base + max(i - radius, 0) * step]
                     rs += ((add shr 16) and 0xFF) - ((rem shr 16) and 0xFF)
