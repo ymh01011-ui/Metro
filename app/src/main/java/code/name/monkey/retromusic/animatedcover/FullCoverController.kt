@@ -135,7 +135,17 @@ class FullCoverController(
     fun onSongChanged(song: Song) {
         if (song.id == this.song?.id) return
         this.song = song
-        select(song)
+        if (awake()) {
+            select(song)
+        } else {
+            // app out of sight, or the player closed for a while: no lookup, no download; it is
+            // done when the player is opened again
+            lookupJob?.cancel()
+            lookupJob = null
+            wanted = null
+            graceUntil = 0L
+            selectPending = true
+        }
         publishColorSource()
         invalidate()
     }
@@ -191,12 +201,18 @@ class FullCoverController(
         if (resumed) return
         resumed = true
         val current = song
+        container.removeCallbacks(idleRelease)
+        if (sheetProgress <= 0f) container.postDelayed(idleRelease, IDLE_RELEASE_MS)
         if (current != null) {
+            if (selectPending && awake()) {
+                selectPending = false
+                select(current)
+            }
             val retry = failedAlbums.isNotEmpty() // the network may be back
             failedAlbums.clear()
             postersMissing.clear()
             content?.broken = false
-            if (retry && wanted == null) select(current)
+            if (retry && wanted == null && awake()) select(current)
             if (wanted != null && !isReady()) {
                 graceUntil = SystemClock.uptimeMillis() + GRACE_MS
                 coverLevels.remove(current.id) // start empty, without a visible fade
@@ -207,6 +223,7 @@ class FullCoverController(
 
     fun onPause() {
         resumed = false
+        container.removeCallbacks(idleRelease)
         val shown = content
         if (shown != null && shown.hasPoster) {
             releasePlayer() // frees the decoder; the poster stays for when we come back
@@ -222,6 +239,7 @@ class FullCoverController(
         released = true
         covers.onCoverPagesChanged = null
         container.removeCallbacks(frame)
+        container.removeCallbacks(idleRelease)
         container.removeOnAttachStateChangeListener(attachListener)
         container.viewTreeObserver.removeOnPreDrawListener(preDraw)
         lookupJob?.cancel()
@@ -575,12 +593,12 @@ class FullCoverController(
         val have = content
         if (have != null && want != null && have.video.sameAs(want)) {
             // same video, but its player was freed (we were paused)
-            return resumed && have.player == null && !have.broken
+            return awake() && have.player == null && !have.broken
         }
         // the content is only changed while it is completely invisible
         if (videoLevel > 0f) return false
         if (have != null && want == null) return true
-        return resumed && want != null
+        return awake() && want != null
     }
 
     private fun syncContent() {
@@ -589,7 +607,7 @@ class FullCoverController(
         var have = content
         if (have == null || want == null || !have.video.sameAs(want)) {
             releaseContent()
-            if (want == null || !resumed) return
+            if (want == null || !awake()) return
             have = Content(want)
             content = have
             showPoster(have)
@@ -602,7 +620,8 @@ class FullCoverController(
         val have = content ?: return
         val player = have.player ?: return
         // held on the first frame until it is saved and the poster has fully dissolved into it
-        val play = resumed && (!queueOpen || videoLevel > 0f) &&
+        // never while the player is closed: the video is hidden then, decoding it is wasted
+        val play = awake() && sheetProgress > 0f && (!queueOpen || videoLevel > 0f) &&
             have.captured && posterView.alpha == 0f
         if (player.playWhenReady != play) player.playWhenReady = play
     }
@@ -712,7 +731,55 @@ class FullCoverController(
     fun applySheetProgress(p: Float, miniCard: View?) {
         sheetProgress = p
         this.miniCard = miniCard
+        val collapsed = p <= 0f
+        if (collapsed != wasCollapsed) {
+            wasCollapsed = collapsed
+            container.removeCallbacks(idleRelease)
+            if (collapsed) container.postDelayed(idleRelease, IDLE_RELEASE_MS) else wake()
+        }
         applySheetMorph()
+    }
+
+    // ------------------------------------------------------------------ idle
+    //
+    // Out of the app, or with the player closed (mini player only), the video is not shown, so
+    // nothing may run for it: it is paused at once, and after IDLE_RELEASE_MS the decoder and the
+    // network are freed (the poster stays). A song change meanwhile does no lookup or download.
+    // Opening the player wakes everything up again.
+
+    private var idleCollapsed = false
+    private var wasCollapsed = false
+    private var selectPending = false
+
+    private fun awake() = resumed && !idleCollapsed
+
+    private val idleRelease = Runnable {
+        if (released || !resumed || sheetProgress > 0f) return@Runnable
+        idleCollapsed = true
+        if (lookupJob?.isActive == true) selectPending = true
+        lookupJob?.cancel()
+        lookupJob = null
+        val have = content
+        if (have != null) {
+            if (have.hasPoster) {
+                releasePlayer()
+                posterView.alpha = 1f
+            } else {
+                releaseContent()
+                videoLevel = 0f
+            }
+        }
+        invalidate()
+    }
+
+    private fun wake() {
+        idleCollapsed = false
+        if (selectPending && resumed) {
+            selectPending = false
+            song?.let { select(it) }
+        }
+        updatePlayback()
+        invalidate()
     }
 
     private fun applySheetMorph() {
@@ -1012,6 +1079,9 @@ class FullCoverController(
         private const val CAPTURE_DELAY_MS = 48L
         private const val CAPTURE_ATTEMPTS = 5
         private const val MAX_POSTER_WIDTH = 1080
+
+        // the player closed for this long: the decoder and the network are freed
+        private const val IDLE_RELEASE_MS = 15_000L
 
         // video <-> small cover (queue / lyrics): as long as the pager's own 350ms shrink
         private const val QUEUE_MORPH_MS = 350f
