@@ -57,7 +57,8 @@ class LiquidBackgroundView @JvmOverloads constructor(
 
     private var timeMs = 0L
     private var lastTick = 0L
-    private var playing = true
+    // off until the owner says the background is on screen and music is playing
+    private var playing = false
     private var running = false
 
     private var work: Bitmap? = null
@@ -150,7 +151,9 @@ class LiquidBackgroundView @JvmOverloads constructor(
     }
 
     private fun updateTicker() {
-        val shouldRun = playing && active != null && isAttachedToWindow && isShown
+        // windowVisibility: isShown knows nothing of the app being in the background
+        val shouldRun = playing && active != null && isAttachedToWindow && isShown &&
+            windowVisibility == View.VISIBLE
         if (shouldRun && !running) {
             running = true
             lastTick = SystemClock.uptimeMillis()
