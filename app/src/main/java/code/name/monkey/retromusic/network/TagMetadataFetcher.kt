@@ -944,17 +944,19 @@ private object AppleMusicAuth {
         false
     }
 
-    private fun decodeJwtExpiry(token: String): Long? = try {
-        val payload = token.split(".").getOrNull(1) ?: return null
-        val decoded = String(
-            android.util.Base64.decode(
-                payload,
-                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+    private fun decodeJwtExpiry(token: String): Long? {
+        return try {
+            val payload = token.split(".").getOrNull(1) ?: return null
+            val decoded = String(
+                android.util.Base64.decode(
+                    payload,
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                )
             )
-        )
-        val exp = JSONObject(decoded).optLong("exp", -1)
-        if (exp <= 0) null else exp * 1000L - 60_000L
-    } catch (e: Exception) {
-        null
+            val exp = JSONObject(decoded).optLong("exp", -1)
+            if (exp <= 0) null else exp * 1000L - 60_000L
+        } catch (e: Exception) {
+            null
+        }
     }
 }
