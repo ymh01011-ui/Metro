@@ -20,7 +20,7 @@ object TagSourcesConfig {
     const val ACOUSTID_API_KEY = ""
 
     /** توكن Discogs (مجاني): https://www.discogs.com/settings/developers (البحث بيحتاج توكن) */
-    const val DISCOGS_TOKEN = ""
+    const val DISCOGS_TOKEN = "iKzVkmbSxvoEmZKeBRDApUqwAsFEEFWriGzpHRdg"
 
     /** المفتاح التجريبي المجاني لـ TheAudioDB (30 طلب/دقيقة) */
     const val AUDIODB_KEY = "123"
