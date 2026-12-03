@@ -24,7 +24,7 @@ object LastFmBiographyFetcher {
 
     // ملحوظة: الـ API key ده مكشوف دلوقتي في الكود مباشرة بناءً على طلبك -
     // لما تكون جاهز تخبيه (BuildConfig / local.properties) قولي وأظبطها.
-    private const val API_KEY = "3d5376f1ce3b00fa7507d3616c479fa1"
+    internal const val API_KEY = "3d5376f1ce3b00fa7507d3616c479fa1"
     private const val PREFS_NAME = "lastfm_biography_cache"
     private const val ALBUM_PREFS_NAME = "lastfm_album_about_cache"
 
