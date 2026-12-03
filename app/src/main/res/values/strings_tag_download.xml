@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="tag_download_tags">Download tags</string>
+    <string name="tag_metadata_fields">Metadata · 11 fields</string>
+    <string name="tag_genres">Genres</string>
+    <string name="tag_track_number">Track number</string>
+    <string name="tag_track_total">Track total</string>
+    <string name="tag_disc_number">Disc number</string>
+    <string name="tag_disc_total">Disc total</string>
+    <string name="tag_downloading">Searching…</string>
+    <string name="tag_not_found">No tags found for this song</string>
+    <string name="tag_downloaded_from">Tags found via %1$s</string>
+    <string name="tag_cover_not_found">No cover found</string>
+    <string name="tag_edit_cover">Edit cover</string>
+    <string name="tag_download_cover">Download cover</string>
+    <string name="tag_delete_cover">Remove cover</string>
+</resources>
