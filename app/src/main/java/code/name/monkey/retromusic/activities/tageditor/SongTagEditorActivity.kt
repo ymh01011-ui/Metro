@@ -108,6 +108,11 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
         binding.deleteCoverButton.setOnClickListener { deleteImage() }
         binding.downloadCoverButton.setOnClickListener { downloadTags(coverOnly = true) }
         binding.downloadTagsButton.setOnClickListener { downloadTags(coverOnly = false) }
+        // تشخيص مؤقت: ضغطة مطوّلة بتعرض نتيجة كل مصدر لوحده
+        binding.downloadTagsButton.setOnLongClickListener {
+            showSourcesReport()
+            true
+        }
     }
 
     private fun fillViewsWithFileTags() {
@@ -168,6 +173,31 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
                 return@launch
             }
             if (coverOnly) applyCover(result) else applyTags(result)
+        }
+    }
+
+    /** تشخيص مؤقت: بيجرب كل المصادر لوحدها ويعرض النتيجة الخام في نافذة فيها زرار نسخ. */
+    private fun showSourcesReport() {
+        val query = buildQuery()
+        setDownloading(true)
+        lifecycleScope.launch {
+            val report = try {
+                TagMetadataFetcher.debugReport(query)
+            } catch (e: Exception) {
+                "فشل التقرير: ${e.javaClass.simpleName}: ${e.message}"
+            }
+            setDownloading(false)
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this@SongTagEditorActivity)
+                .setTitle("نتيجة كل مصدر")
+                .setMessage(report)
+                .setPositiveButton("تمام", null)
+                .setNeutralButton("نسخ") { _, _ ->
+                    val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("tags", report))
+                    toast("اتنسخ")
+                }
+                .show()
         }
     }
 
