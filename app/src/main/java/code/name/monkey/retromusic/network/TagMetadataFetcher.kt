@@ -30,6 +30,12 @@ object TagSourcesConfig {
 
     /** أقصى عدد genres في النتيجة */
     const val MAX_GENRES = 5
+
+    /**
+     * مؤقتًا: true = Apple Music بس (بنفس التوكن والهيدرز بتوع فيديو الألبوم) وباقي المصادر متعطلة.
+     * رجّعها false لتشغيل كل المصادر (Apple Music هيفضل أول مصدر في الترتيب).
+     */
+    val ONLY_APPLE_MUSIC = true
 }
 
 /** المدخلات: اللي عارفينه عن الأغنية. */
@@ -82,6 +88,12 @@ object TagMetadataFetcher {
     ): TagCandidate? = coroutineScope {
         if (query.title.isBlank()) return@coroutineScope null
 
+        // مؤقتًا: Apple Music بس، باقي المصادر متعطلة لحد ما تجرب
+        if (TagSourcesConfig.ONLY_APPLE_MUSIC) {
+            val apple = appleMusic(query) ?: return@coroutineScope null
+            return@coroutineScope singleSource(apple)
+        }
+
         var base = query
         var itunes = itunes(base)
         var fromFingerprint: TagCandidate? = null
@@ -110,13 +122,14 @@ object TagMetadataFetcher {
         val lastFm = async { lastFm(resolved) }
         val discogs = async { discogs(resolved) }
         val audioDb = async { audioDb(resolved) }
+        val appleMusic = async { appleMusic(resolved) }
 
         val deezerC = deezer.await()
         val discogsC = discogs.await()
         val mb = musicBrainz.await() ?: fromFingerprint
         // الترتيب هنا = الأفضل للأسوأ لكل خانة (وبرضه ترتيب المصادر متعددة الـ genres)
         val ordered = listOfNotNull(
-            itunes, deezerC, mb, audioDb.await(), discogsC, lastFm.await()
+            appleMusic.await(), itunes, deezerC, mb, audioDb.await(), discogsC, lastFm.await()
         )
         if (ordered.isEmpty()) return@coroutineScope null
 
@@ -165,6 +178,106 @@ object TagMetadataFetcher {
         merged.genres = mergeGenres(ordered.map { it.genres })
         merged.usedSources = ordered.map { it.source }
         merged
+    }
+
+    // ───────────────────────── Apple Music (نفس توكن فيديو الألبوم) ─────────────────────────
+
+    /** نتيجة Apple Music لوحدها (لما باقي المصادر متعطلة) بنفس شكل النتيجة المدموجة. */
+    private fun singleSource(c: TagCandidate): TagCandidate = TagCandidate(
+        source = "merged",
+        title = c.title,
+        album = c.album,
+        artist = c.artist,
+        albumArtist = c.albumArtist,
+        composer = c.composer,
+        year = c.year?.take(4)?.takeIf { y -> y.length == 4 && y.all(Char::isDigit) },
+        trackNumber = c.trackNumber,
+        trackTotal = c.trackTotal,
+        discNumber = c.discNumber,
+        discTotal = c.discTotal,
+        coverUrl = c.coverUrl,
+        genres = mergeGenres(listOf(c.genres)),
+        isrc = c.isrc,
+        usedSources = listOf(c.source)
+    )
+
+    private suspend fun appleMusic(q: TagQuery): TagCandidate? = withContext(Dispatchers.IO) {
+        try {
+            val token = AppleMusicAuth.token() ?: return@withContext null
+            // نفس ترتيب الـ storefronts بتاع الفيديو: us الأول، وبعدين بلد الجهاز، وبعدين in/gb
+            val storefronts = listOf("us", Locale.getDefault().country.lowercase(Locale.ROOT), "in", "gb")
+                .filter { it.length == 2 }.distinct()
+            val term = enc("${q.artist} ${q.title}".trim())
+
+            for (country in storefronts) {
+                val songs = AppleMusicAuth.getJson(
+                    "https://amp-api.music.apple.com/v1/catalog/$country/search" +
+                            "?term=$term&types=songs&limit=10&l=en-US&platform=web",
+                    token
+                )?.optJSONObject("results")?.optJSONObject("songs")?.optJSONArray("data") ?: continue
+
+                var best: JSONObject? = null
+                var bestScore = -1
+                for (i in 0 until songs.length()) {
+                    val o = songs.optJSONObject(i) ?: continue
+                    val a = o.optJSONObject("attributes") ?: continue
+                    val s = matchScore(q, a.optString("name"), a.optString("artistName"), a.optString("albumName"))
+                    if (s > bestScore) {
+                        best = o; bestScore = s
+                    }
+                }
+                val hit = best ?: continue // مش موجودة في البلد دي، جرّب اللي بعدها
+                val a = hit.optJSONObject("attributes") ?: continue
+
+                // تفاصيل الألبوم (عدد التراكات، فنان الألبوم، الغلاف). لو فشل بنكمل بنتيجة البحث.
+                val albumAttrs = try {
+                    AppleMusicAuth.getJson(
+                        "https://amp-api.music.apple.com/v1/catalog/$country/songs/${hit.optString("id")}" +
+                                "?include=albums&l=en-US&platform=web",
+                        token
+                    )?.optJSONArray("data")?.optJSONObject(0)
+                        ?.optJSONObject("relationships")?.optJSONObject("albums")
+                        ?.optJSONArray("data")?.optJSONObject(0)?.optJSONObject("attributes")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+
+                val genres = mutableListOf<String>()
+                a.optJSONArray("genreNames")?.let { arr -> for (k in 0 until arr.length()) genres += arr.optString(k) }
+                if (genres.isEmpty()) {
+                    albumAttrs?.optJSONArray("genreNames")
+                        ?.let { arr -> for (k in 0 until arr.length()) genres += arr.optString(k) }
+                }
+
+                val artworkUrl = (a.optJSONObject("artwork") ?: albumAttrs?.optJSONObject("artwork"))
+                    ?.optString("url").nullIfBlank()
+                    ?.replace("{w}", "1200")?.replace("{h}", "1200")
+
+                return@withContext TagCandidate(
+                    source = "Apple Music",
+                    title = a.optString("name").nullIfBlank(),
+                    album = (a.optString("albumName").nullIfBlank() ?: albumAttrs?.optString("name").nullIfBlank()),
+                    artist = a.optString("artistName").nullIfBlank(),
+                    albumArtist = albumAttrs?.optString("artistName").nullIfBlank(),
+                    composer = a.optString("composerName").nullIfBlank(),
+                    year = (a.optString("releaseDate").nullIfBlank() ?: albumAttrs?.optString("releaseDate").nullIfBlank())
+                        ?.take(4),
+                    trackNumber = a.optInt("trackNumber").positiveOrNull(),
+                    trackTotal = albumAttrs?.optInt("trackCount")?.positiveOrNull(),
+                    discNumber = a.optInt("discNumber").positiveOrNull(),
+                    coverUrl = artworkUrl,
+                    genres = genres,
+                    isrc = a.optString("isrc").nullIfBlank()
+                )
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 
     // ───────────────────────── iTunes ─────────────────────────
@@ -734,4 +847,114 @@ object TagMetadataFetcher {
     private fun clean(s: String): String = s.replace("\"", " ").trim()
     private fun String?.nullIfBlank(): String? = this?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
     private fun Int.positiveOrNull(): String? = takeIf { it > 0 }?.toString()
+}
+
+/**
+ * توكن Apple Music المجهول + طلبات amp-api، منسوخة بنفس منطق AlbumDetailsFragment
+ * (beta.music.apple.com -> ملفات JS -> أول JWT حقيقي) عشان نفس الطريقة تشتغل للتاجات.
+ * كل الدوال blocking، فاستدعيها من Dispatchers.IO.
+ */
+private object AppleMusicAuth {
+    private const val BASE = "https://beta.music.apple.com"
+    private const val BROWSER_UA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+
+    @Volatile private var cachedToken: String? = null
+    @Volatile private var cachedExpiry = 0L
+
+    @Synchronized
+    fun token(): String? {
+        cachedToken?.let { if (System.currentTimeMillis() < cachedExpiry) return it }
+
+        val html = httpGetText(BASE) ?: return null
+        val jsPaths = Regex("""/assets/[^"'\s]+\.js""").findAll(html).map { it.value }.distinct().toList()
+        if (jsPaths.isEmpty()) return null
+
+        for (path in jsPaths.sortedByDescending { it.contains("legacy", ignoreCase = true) }) {
+            val js = httpGetText("$BASE$path") ?: continue
+            val t = extractToken(js) ?: continue
+            cachedToken = t
+            cachedExpiry = decodeJwtExpiry(t) ?: (System.currentTimeMillis() + 15 * 60 * 1000)
+            return t
+        }
+        return null
+    }
+
+    /** null = 404، وأي خطأ تاني بيرمي IOException. 401/403 بيمسح التوكن المخزّن. */
+    fun getJson(urlStr: String, token: String): JSONObject? {
+        val c = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Origin", "https://beta.music.apple.com")
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("x-apple-client-version", "2638.7.0-external")
+            setRequestProperty(
+                "sec-ch-ua",
+                "\"Android WebView\";v=\"153\", \"Not_A Brand\";v=\"8\", \"Chromium\";v=\"153\""
+            )
+            setRequestProperty("sec-ch-ua-mobile", "?1")
+            setRequestProperty("sec-ch-ua-platform", "\"Android\"")
+            connectTimeout = 8000
+            readTimeout = 8000
+        }
+        try {
+            val code = c.responseCode
+            if (code == 404) return null
+            if (code == 401 || code == 403) {
+                cachedToken = null
+                throw java.io.IOException("amp-api HTTP $code")
+            }
+            if (code != 200) throw java.io.IOException("amp-api HTTP $code")
+            return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun httpGetText(urlStr: String): String? {
+        val c = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", BROWSER_UA)
+            connectTimeout = 8000
+            readTimeout = 8000
+        }
+        return try {
+            if (c.responseCode != 200) null else c.inputStream.bufferedReader().use { it.readText() }
+        } catch (e: Exception) {
+            null
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun extractToken(text: String): String? =
+        Regex("""eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}""")
+            .findAll(text).map { it.value }.firstOrNull { isLikelyJwt(it) }
+
+    private fun isLikelyJwt(token: String): Boolean = try {
+        val header = token.substringBefore(".")
+        val decoded = String(
+            android.util.Base64.decode(
+                header,
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+            )
+        )
+        JSONObject(decoded).has("alg")
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun decodeJwtExpiry(token: String): Long? = try {
+        val payload = token.split(".").getOrNull(1) ?: return null
+        val decoded = String(
+            android.util.Base64.decode(
+                payload,
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+            )
+        )
+        val exp = JSONObject(decoded).optLong("exp", -1)
+        if (exp <= 0) null else exp * 1000L - 60_000L
+    } catch (e: Exception) {
+        null
+    }
 }
