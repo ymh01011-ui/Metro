@@ -180,6 +180,68 @@ object TagMetadataFetcher {
         merged
     }
 
+    // ───────────────────────── تشخيص: نتيجة كل مصدر لوحده ─────────────────────────
+
+    /**
+     * بيجرب كل مصدر لوحده (بغض النظر عن ONLY_APPLE_MUSIC) ويرجّع تقرير نصي بالنتيجة الخام.
+     * "مفيش نتيجة" معناها إن المصدر ما لقاش الأغنية أو الطلب فشل (النت، التوكن، المفتاح...).
+     */
+    suspend fun debugReport(query: TagQuery): String {
+        val sb = StringBuilder()
+        sb.append("بحث: ${query.artist} - ${query.title}")
+        query.album?.takeIf { it.isNotBlank() }?.let { sb.append(" [$it]") }
+        sb.append("\n")
+
+        suspend fun run(name: String, block: suspend () -> TagCandidate?) {
+            val t0 = System.currentTimeMillis()
+            var error: String? = null
+            val r = try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "${e.javaClass.simpleName}: ${e.message}"
+                null
+            }
+            val ms = System.currentTimeMillis() - t0
+            sb.append("\n══ $name (${ms}ms)\n")
+            when {
+                error != null -> sb.append("إكسبشن: $error\n")
+                r == null -> sb.append("مفيش نتيجة\n")
+                else -> sb.append(dump(r))
+            }
+        }
+
+        run("Apple Music") { appleMusic(query) }
+        run("iTunes") { itunes(query) }
+        run("Deezer") { deezer(query) }
+        run("MusicBrainz") { musicBrainz(query) }
+        run("Last.fm") { lastFm(query) }
+        run("Discogs") { discogs(query) }
+        run("TheAudioDB") { audioDb(query) }
+        return sb.toString()
+    }
+
+    private fun dump(c: TagCandidate): String = buildString {
+        fun line(label: String, v: String?) {
+            if (!v.isNullOrBlank()) append("$label: $v\n")
+        }
+        line("title", c.title)
+        line("artist", c.artist)
+        line("albumArtist", c.albumArtist)
+        line("album", c.album)
+        line("composer", c.composer)
+        line("year", c.year)
+        line("track", listOfNotNull(c.trackNumber, c.trackTotal).joinToString("/"))
+        line("disc", listOfNotNull(c.discNumber, c.discTotal).joinToString("/"))
+        line("genres", c.genres.joinToString(", "))
+        line("isrc", c.isrc)
+        line("cover", c.coverUrl)
+        line("mbRecordingId", c.mbRecordingId)
+        line("mbReleaseId", c.mbReleaseId)
+        if (c.discogsReleaseId > 0) line("discogsReleaseId", c.discogsReleaseId.toString())
+    }
+
     // ───────────────────────── Apple Music (نفس توكن فيديو الألبوم) ─────────────────────────
 
     /** نتيجة Apple Music لوحدها (لما باقي المصادر متعطلة) بنفس شكل النتيجة المدموجة. */
