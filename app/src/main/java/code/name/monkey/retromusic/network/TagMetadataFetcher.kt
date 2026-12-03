@@ -28,7 +28,8 @@ object TagSourcesConfig {
     /** MusicBrainz بيطلب User-Agent واضح */
     const val USER_AGENT = "MetroMusicPlayer/1.0 (https://github.com/ymh01011-ui/Metro)"
 
-    const val MAX_GENRES = 6
+    /** أقصى عدد genres في النتيجة */
+    const val MAX_GENRES = 5
 }
 
 /** المدخلات: اللي عارفينه عن الأغنية. */
@@ -57,6 +58,9 @@ class TagCandidate(
     var genres: List<String> = emptyList(),
     var mbRecordingId: String? = null,
     var mbReleaseId: String? = null,
+    var mbRecordingIds: List<String> = emptyList(),
+    var isrc: String? = null,
+    var discogsReleaseId: Long = 0L,
     /** المصادر اللي ساهمت فعلاً (للنتيجة النهائية بس) */
     var usedSources: List<String> = emptyList()
 )
@@ -107,10 +111,12 @@ object TagMetadataFetcher {
         val discogs = async { discogs(resolved) }
         val audioDb = async { audioDb(resolved) }
 
+        val deezerC = deezer.await()
+        val discogsC = discogs.await()
         val mb = musicBrainz.await() ?: fromFingerprint
-        // الترتيب هنا = الأفضل للأسوأ لكل خانة
+        // الترتيب هنا = الأفضل للأسوأ لكل خانة (وبرضه ترتيب المصادر متعددة الـ genres)
         val ordered = listOfNotNull(
-            itunes, deezer.await(), mb, audioDb.await(), discogs.await(), lastFm.await()
+            itunes, deezerC, mb, audioDb.await(), discogsC, lastFm.await()
         )
         if (ordered.isEmpty()) return@coroutineScope null
 
@@ -136,9 +142,24 @@ object TagMetadataFetcher {
         if (merged.coverUrl == null && merged.mbReleaseId != null) {
             merged.coverUrl = "https://coverartarchive.org/release/${merged.mbReleaseId}/front-500"
         }
-        // الملحن: MusicBrainz بس (بيحتاج طلبين إضافيين فبنعمله لو الخانة لسه فاضية)
-        if (merged.composer == null && merged.mbRecordingId != null) {
-            merged.composer = composerOf(merged.mbRecordingId!!)
+        // الملحن: مفيش مصدر بيرجّعه مباشرة، فبندوّر لو الخانة لسه فاضية:
+        // 1) MusicBrainz (علاقات work) على أكتر من تسجيل + تسجيلات الـ ISRC بتاع Deezer
+        // 2) Discogs credits (Written-By / Composed By)
+        if (merged.composer == null) {
+            val ids = LinkedHashSet<String>()
+            mb?.mbRecordingIds?.let { ids.addAll(it) }
+            mb?.mbRecordingId?.let { ids.add(it) }
+            deezerC?.isrc?.let { isrc ->
+                mbGet("isrc/$isrc")?.optJSONArray("recordings")?.let { arr ->
+                    for (i in 0 until minOf(arr.length(), 3)) {
+                        arr.optJSONObject(i)?.optString("id").nullIfBlank()?.let { ids.add(it) }
+                    }
+                }
+            }
+            merged.composer = composerOfAny(ids.toList().take(5))
+        }
+        if (merged.composer == null && discogsC != null && discogsC.discogsReleaseId > 0) {
+            merged.composer = discogsComposer(discogsC.discogsReleaseId, merged.title ?: base.title)
         }
 
         merged.genres = mergeGenres(ordered.map { it.genres })
@@ -224,7 +245,8 @@ object TagMetadataFetcher {
             trackTotal = album?.optInt("nb_tracks")?.positiveOrNull(),
             discNumber = track.optInt("disk_number").positiveOrNull(),
             coverUrl = album?.optString("cover_xl").nullIfBlank(),
-            genres = genres
+            genres = genres,
+            isrc = track.optString("isrc").nullIfBlank()
         )
     }
 
@@ -238,7 +260,7 @@ object TagMetadataFetcher {
         val wait = 1100L - (System.currentTimeMillis() - mbLastCall)
         if (wait > 0) delay(wait)
         val sep = if (path.contains('?')) '&' else '?'
-        val r = get("https://musicbrainz.org/ws/2/$path${sep}fmt=json")
+        val r = get("https://musicbrainz.org/ws/2/$path${sep}fmt=json", retry503 = true)
         mbLastCall = System.currentTimeMillis()
         r
     }
@@ -252,16 +274,19 @@ object TagMetadataFetcher {
             ?.optJSONArray("recordings") ?: return null
         var best: JSONObject? = null
         var bestScore = -1
+        val scored = mutableListOf<Pair<Int, String>>()
         for (i in 0 until recordings.length()) {
             val o = recordings.optJSONObject(i) ?: continue
             val rel = pickRelease(o, q.album)
             val s = matchScore(q, o.optString("title"), creditName(o), rel?.optString("title"))
+            if (s >= 0) scored += s to o.optString("id")
             if (s > bestScore) {
                 best = o; bestScore = s
             }
         }
         val rec = best ?: return null
         val cand = parseRecording(rec, q.album)
+        cand.mbRecordingIds = scored.sortedByDescending { it.first }.take(4).map { it.second }.filter { it.isNotBlank() }
 
         // genres: التسجيل + الـ release group + الفنان (كل واحد ليه طلب)
         val genres = mutableListOf<String>()
@@ -325,6 +350,13 @@ object TagMetadataFetcher {
             list += g.optString("name") to g.optInt("count")
         }
         return list.sortedByDescending { it.second }.take(4).map { it.first }.filter { it.isNotBlank() }
+    }
+
+    private suspend fun composerOfAny(recordingIds: List<String>): String? {
+        for (id in recordingIds) {
+            composerOf(id)?.let { return it }
+        }
+        return null
     }
 
     /** الملحن من MusicBrainz: recording -> work -> علاقات composer. */
@@ -449,8 +481,44 @@ object TagMetadataFetcher {
                 source = "Discogs",
                 year = o.optString("year").nullIfBlank(),
                 coverUrl = null,
-                genres = genres
+                genres = genres,
+                discogsReleaseId = o.optLong("id")
             )
+        }
+        return null
+    }
+
+    /** الملحن من credits بتاعة Discogs: على مستوى التراك الأول، وبعدين الإصدار لو صغير (سينجل). */
+    private suspend fun discogsComposer(releaseId: Long, title: String?): String? {
+        val token = TagSourcesConfig.DISCOGS_TOKEN
+        if (token.isBlank()) return null
+        val rel = get("https://api.discogs.com/releases/$releaseId?token=${enc(token)}") ?: return null
+        val roleRegex = Regex("written|composed|music by|songwriter|words by", RegexOption.IGNORE_CASE)
+        fun creditNames(arr: org.json.JSONArray?): List<String> {
+            val out = mutableListOf<String>()
+            if (arr == null) return out
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                if (roleRegex.containsMatchIn(c.optString("role"))) {
+                    c.optString("name").replace(Regex("\\s*\\(\\d+\\)$"), "").trim()
+                        .takeIf { it.isNotEmpty() }?.let { out += it }
+                }
+            }
+            return out.distinct()
+        }
+        val tracks = rel.optJSONArray("tracklist")
+        if (tracks != null && !title.isNullOrBlank()) {
+            for (i in 0 until tracks.length()) {
+                val t = tracks.optJSONObject(i) ?: continue
+                if (similar(title, t.optString("title")) > 0) {
+                    creditNames(t.optJSONArray("extraartists")).takeIf { it.isNotEmpty() }
+                        ?.let { return it.joinToString(", ") }
+                }
+            }
+        }
+        if ((tracks?.length() ?: 0) <= 3) {
+            creditNames(rel.optJSONArray("extraartists")).takeIf { it.isNotEmpty() }
+                ?.let { return it.joinToString(", ") }
         }
         return null
     }
@@ -487,24 +555,47 @@ object TagMetadataFetcher {
         "alt-rock" to "Alternative Rock", "indie" to "Indie", "singer songwriter" to "Singer-Songwriter",
         "singer-songwriter" to "Singer-Songwriter", "synthpop" to "Synth-Pop", "synth pop" to "Synth-Pop"
     )
+    private val arabicScript = Regex("[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]")
     private val genreBlacklist = setOf("music", "unknown", "other", "various", "genre", "n/a", "none", "audiobooks")
 
-    /** @param lists نتايج المصادر بترتيب الأفضل للأسوأ. الناتج: الأكتر اتفاقاً بين المصادر الأول. */
+    /**
+     * @param lists نتايج المصادر بترتيب الأفضل للأسوأ.
+     *
+     * الخوارزمية:
+     *  1) المصادر اللي بترجّع genre واحدة: ناخدهم كلهم (من غير تكرار).
+     *  2) المصادر اللي بترجّع أكتر من واحدة: ناخد أول genre من كل مصدر، ولو متكررة ناخد اللي بعدها
+     *     من نفس المصدر.
+     *  3) لو لسه مكملناش [TagSourcesConfig.MAX_GENRES]، نكرر الدور على المصادر المتعددة (التانية، فالتالتة...)
+     *     لحد ما نكمل أو المصادر تخلص.
+     */
     fun mergeGenres(lists: List<List<String>>): List<String> {
-        val counts = LinkedHashMap<String, Int>()
-        val display = HashMap<String, String>()
-        for (list in lists) {
-            val seenInThisSource = HashSet<String>()
-            for (g in normalizeGenres(list)) {
-                val key = g.lowercase(Locale.ROOT)
-                display.putIfAbsent(key, g)
-                if (seenInThisSource.add(key)) counts[key] = (counts[key] ?: 0) + 1
+        val max = TagSourcesConfig.MAX_GENRES
+        val result = LinkedHashMap<String, String>() // lowercase -> للعرض
+
+        fun add(g: String): Boolean {
+            if (result.size >= max) return false
+            return result.putIfAbsent(g.lowercase(Locale.ROOT), g) == null
+        }
+
+        val singles = lists.filter { it.size == 1 }
+        val multis = lists.filter { it.size > 1 }.map { normalizeGenres(it) }.filter { it.isNotEmpty() }
+
+        // 1) المصادر أحادية الـ genre
+        for (list in singles) for (g in normalizeGenres(list)) add(g)
+
+        // 2) و 3) أدوار على المصادر المتعددة، كل مصدر عنده مؤشر بيتقدم
+        val pointers = IntArray(multis.size)
+        while (result.size < max && multis.indices.any { pointers[it] < multis[it].size }) {
+            for (i in multis.indices) {
+                if (result.size >= max) break
+                // خد أول genre مش متكررة من المصدر ده
+                while (pointers[i] < multis[i].size) {
+                    val g = multis[i][pointers[i]++]
+                    if (add(g)) break
+                }
             }
         }
-        return counts.keys.toList()
-            .sortedByDescending { counts[it] ?: 0 } // ترتيب مستقر: عند التعادل الأفضل مصدراً الأول
-            .take(TagSourcesConfig.MAX_GENRES)
-            .map { display.getValue(it) }
+        return result.values.toList()
     }
 
     fun normalizeGenres(raw: List<String>): List<String> {
@@ -516,6 +607,7 @@ object TagMetadataFetcher {
                 if (cleaned.isEmpty()) continue
                 val key = cleaned.lowercase(Locale.ROOT)
                 if (key in genreBlacklist) continue
+                if (arabicScript.containsMatchIn(cleaned)) continue // بنتجاهل أي genre مكتوبة بالعربي
                 out += genreAliases[key] ?: titleCase(cleaned)
             }
         }
@@ -583,7 +675,7 @@ object TagMetadataFetcher {
 
     // ───────────────────────── HTTP ─────────────────────────
 
-    private suspend fun get(url: String): JSONObject? = withContext(Dispatchers.IO) {
+    private suspend fun get(url: String, retry503: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
         try {
             val c = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
@@ -591,10 +683,19 @@ object TagMetadataFetcher {
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", TagSourcesConfig.USER_AGENT)
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept-Language", "en-US,en;q=0.9") // عشان الـ genres تيجي بالإنجليزي
             }
             try {
-                if (c.responseCode !in 200..299) null
-                else JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+                val code = c.responseCode
+                when {
+                    code in 200..299 -> JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+                    code == 503 && retry503 -> {
+                        c.disconnect()
+                        delay(1500)
+                        return@withContext get(url, retry503 = false)
+                    }
+                    else -> null
+                }
             } finally {
                 c.disconnect()
             }
