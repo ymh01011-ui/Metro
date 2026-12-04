@@ -14,4 +14,10 @@
     <string name="tag_edit_cover">Edit cover</string>
     <string name="tag_download_cover">Download cover</string>
     <string name="tag_delete_cover">Remove cover</string>
+    <string name="cover_picker_title">Choose cover art</string>
+    <string name="cover_picker_options">%1$d options</string>
+    <string name="cover_picker_from">from %1$s</string>
+    <string name="cover_picker_front">Front</string>
+    <string name="cover_picker_cancel">Cancel</string>
+    <string name="cover_picker_use">Use cover</string>
 </resources>
