@@ -108,9 +108,9 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
         binding.deleteCoverButton.setOnClickListener { deleteImage() }
         binding.downloadCoverButton.setOnClickListener { downloadTags(coverOnly = true) }
         binding.downloadTagsButton.setOnClickListener { downloadTags(coverOnly = false) }
-        // تشخيص مؤقت: ضغطة مطوّلة بتعرض نتيجة كل مصدر لوحده
+        // ضغطة مطوّلة: كل المصادر (Apple Music أساسي والباقي بيكمّل الخانات الفاضية)
         binding.downloadTagsButton.setOnLongClickListener {
-            showSourcesReport()
+            downloadTags(coverOnly = false, fullMode = true)
             true
         }
     }
@@ -158,12 +158,12 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
         )
     }
 
-    private fun downloadTags(coverOnly: Boolean) {
+    private fun downloadTags(coverOnly: Boolean, fullMode: Boolean = false) {
         val query = buildQuery()
         setDownloading(true)
         lifecycleScope.launch {
             val result = try {
-                TagMetadataFetcher.fetch(query)
+                TagMetadataFetcher.fetch(query, fullMode = fullMode)
             } catch (e: Exception) {
                 null
             }
@@ -173,31 +173,6 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
                 return@launch
             }
             if (coverOnly) applyCover(result) else applyTags(result)
-        }
-    }
-
-    /** تشخيص مؤقت: بيجرب كل المصادر لوحدها ويعرض النتيجة الخام في نافذة فيها زرار نسخ. */
-    private fun showSourcesReport() {
-        val query = buildQuery()
-        setDownloading(true)
-        lifecycleScope.launch {
-            val report = try {
-                TagMetadataFetcher.debugReport(query)
-            } catch (e: Exception) {
-                "فشل التقرير: ${e.javaClass.simpleName}: ${e.message}"
-            }
-            setDownloading(false)
-            com.google.android.material.dialog.MaterialAlertDialogBuilder(this@SongTagEditorActivity)
-                .setTitle("نتيجة كل مصدر")
-                .setMessage(report)
-                .setPositiveButton("تمام", null)
-                .setNeutralButton("نسخ") { _, _ ->
-                    val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                        as android.content.ClipboardManager
-                    cm.setPrimaryClip(android.content.ClipData.newPlainText("tags", report))
-                    toast("اتنسخ")
-                }
-                .show()
         }
     }
 
@@ -222,7 +197,7 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
         r.trackTotal?.let { binding.trackTotalText.setText(it) }
         r.discNumber?.let { binding.discNumberText.setText(it) }
         r.discTotal?.let { binding.discTotalText.setText(it) }
-        r.coverUrl?.let { loadImageFromFile(Uri.parse(it)) }
+        // الغلاف مبيتغيرش هنا: بيتغير بس من زرار تحميل الصورة
         toast(getString(R.string.tag_downloaded_from, r.usedSources.distinct().joinToString(", ")))
     }
 
