@@ -106,7 +106,11 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
         binding.editorImage.isClickable = false
         binding.editCoverButton.setOnClickListener { startImagePicker() }
         binding.deleteCoverButton.setOnClickListener { deleteImage() }
-        binding.downloadCoverButton.setOnClickListener { downloadTags(coverOnly = true) }
+        binding.downloadCoverButton.setOnClickListener { chooseCover() }
+        // اختيار الغلاف من شاشة النتايج
+        supportFragmentManager.setFragmentResultListener(CoverArtPickerSheet.REQUEST_KEY, this) { _, bundle ->
+            bundle.getString(CoverArtPickerSheet.RESULT_URL)?.let { loadImageFromFile(Uri.parse(it)) }
+        }
         binding.downloadTagsButton.setOnClickListener { downloadTags(coverOnly = false) }
         // ضغطة مطوّلة: كل المصادر (Apple Music أساسي والباقي بيكمّل الخانات الفاضية)
         binding.downloadTagsButton.setOnLongClickListener {
@@ -173,6 +177,28 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
                 return@launch
             }
             if (coverOnly) applyCover(result) else applyTags(result)
+        }
+    }
+
+    /** زرار تحميل الصورة: بيجيب اختيارات من Apple Music وبيفتحها في شاشة الاختيار. */
+    private fun chooseCover() {
+        val query = buildQuery()
+        setDownloading(true)
+        lifecycleScope.launch {
+            val options = try {
+                TagMetadataFetcher.appleCoverOptions(query)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            setDownloading(false)
+            if (options.isEmpty()) {
+                toast(getString(R.string.tag_cover_not_found))
+                return@launch
+            }
+            if (!supportFragmentManager.isStateSaved) {
+                CoverArtPickerSheet.newInstance(options, "Apple Music")
+                    .show(supportFragmentManager, "cover_art_picker")
+            }
         }
     }
 
