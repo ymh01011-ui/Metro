@@ -84,31 +84,41 @@ object TagMetadataFetcher {
 
     suspend fun fetch(
         query: TagQuery,
-        fingerprinter: AudioFingerprinter = ChromaprintFingerprinter
+        fingerprinter: AudioFingerprinter = ChromaprintFingerprinter,
+        /** true = كل المصادر (Apple Music أساسي والباقي بيكمّل). الافتراضي: Apple Music بس لو ONLY_APPLE_MUSIC شغّالة. */
+        fullMode: Boolean = false
     ): TagCandidate? = coroutineScope {
         if (query.title.isBlank()) return@coroutineScope null
 
-        // مؤقتًا: Apple Music بس، باقي المصادر متعطلة لحد ما تجرب
-        if (TagSourcesConfig.ONLY_APPLE_MUSIC) {
+        // الضغطة العادية: Apple Music بس. الضغطة المطوّلة (fullMode): كل المصادر
+        if (TagSourcesConfig.ONLY_APPLE_MUSIC && !fullMode) {
             val apple = appleMusic(query) ?: return@coroutineScope null
             return@coroutineScope singleSource(apple)
         }
 
-        var base = query
+        // Apple Music الأول: هو المصدر الأساسي، ولو لقى الأغنية بنثبّت بياناتها كأساس لباقي المصادر
+        val apple = appleMusic(query)
+        var base = if (apple != null) query.copy(
+            title = apple.title ?: query.title,
+            artist = apple.artist ?: query.artist,
+            album = apple.album ?: query.album
+        ) else query
         var itunes = itunes(base)
         var fromFingerprint: TagCandidate? = null
 
         if (itunes == null) {
-            fromFingerprint = identifyByFingerprint(query, fingerprinter)
-            if (fromFingerprint != null) {
-                base = query.copy(
-                    title = fromFingerprint.title ?: query.title,
-                    artist = fromFingerprint.artist ?: query.artist,
-                    album = fromFingerprint.album ?: query.album
-                )
-                itunes = itunes(base)
+            if (apple == null) {
+                fromFingerprint = identifyByFingerprint(query, fingerprinter)
+                if (fromFingerprint != null) {
+                    base = query.copy(
+                        title = fromFingerprint.title ?: query.title,
+                        artist = fromFingerprint.artist ?: query.artist,
+                        album = fromFingerprint.album ?: query.album
+                    )
+                    itunes = itunes(base)
+                }
             }
-        } else {
+        } else if (apple == null) {
             base = query.copy(
                 title = itunes.title ?: query.title,
                 artist = itunes.artist ?: query.artist,
@@ -119,18 +129,15 @@ object TagMetadataFetcher {
         val resolved = base
         val deezer = async { deezer(resolved) }
         val musicBrainz = async { musicBrainz(resolved) }
-        val lastFm = async { lastFm(resolved) }
         val discogs = async { discogs(resolved) }
         val audioDb = async { audioDb(resolved) }
-        val appleMusic = async { appleMusic(resolved) }
 
         val deezerC = deezer.await()
         val discogsC = discogs.await()
+        val audioDbC = audioDb.await()
         val mb = musicBrainz.await() ?: fromFingerprint
-        // الترتيب هنا = الأفضل للأسوأ لكل خانة (وبرضه ترتيب المصادر متعددة الـ genres)
-        val ordered = listOfNotNull(
-            appleMusic.await(), itunes, deezerC, mb, audioDb.await(), discogsC, lastFm.await()
-        )
+        // الترتيب هنا = الأفضل للأسوأ لكل خانة. Last.fm متشال لأنه مش بيرجّع نتائج.
+        val ordered = listOfNotNull(apple, itunes, deezerC, mb, audioDbC, discogsC)
         if (ordered.isEmpty()) return@coroutineScope null
 
         val merged = TagCandidate(source = "merged")
@@ -175,7 +182,11 @@ object TagMetadataFetcher {
             merged.composer = discogsComposer(discogsC.discogsReleaseId, merged.title ?: base.title)
         }
 
-        merged.genres = mergeGenres(ordered.map { it.genres })
+        // الـ genres: Apple Music ثم iTunes ثم Discogs، والباقي (Deezer, MusicBrainz, TheAudioDB) لو ناقص
+        merged.genres = priorityGenres(
+            primary = listOf(apple, itunes, discogsC).map { it?.genres.orEmpty() },
+            fallback = listOf(deezerC, mb, audioDbC).map { it?.genres.orEmpty() }
+        )
         merged.usedSources = ordered.map { it.source }
         merged
     }
@@ -256,7 +267,8 @@ object TagMetadataFetcher {
         trackNumber = c.trackNumber,
         trackTotal = c.trackTotal,
         discNumber = c.discNumber,
-        discTotal = c.discTotal,
+        // Apple Music مبترجّعش عدد الديسكات، فلو ناقص بنساويه برقم الديسك
+        discTotal = c.discTotal ?: c.discNumber,
         coverUrl = c.coverUrl,
         genres = mergeGenres(listOf(c.genres)),
         isrc = c.isrc,
@@ -743,6 +755,23 @@ object TagMetadataFetcher {
      *  3) لو لسه مكملناش [TagSourcesConfig.MAX_GENRES]، نكرر الدور على المصادر المتعددة (التانية، فالتالتة...)
      *     لحد ما نكمل أو المصادر تخلص.
      */
+    /**
+     * genres بالأولوية: بياخد من مصادر primary بالترتيب (واحد ورا التاني)، ولو لسه أقل من الحد الأقصى
+     * بيكمّل من fallback بالترتيب. من غير تكرار، وأقصى MAX_GENRES.
+     */
+    fun priorityGenres(primary: List<List<String>>, fallback: List<List<String>>): List<String> {
+        val max = TagSourcesConfig.MAX_GENRES
+        val result = LinkedHashMap<String, String>() // lowercase -> للعرض
+        for (list in primary + fallback) {
+            for (g in normalizeGenres(list)) {
+                if (result.size >= max) break
+                result.putIfAbsent(g.lowercase(Locale.ROOT), g)
+            }
+            if (result.size >= max) break
+        }
+        return result.values.toList()
+    }
+
     fun mergeGenres(lists: List<List<String>>): List<String> {
         val max = TagSourcesConfig.MAX_GENRES
         val result = LinkedHashMap<String, String>() // lowercase -> للعرض
