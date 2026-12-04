@@ -78,6 +78,14 @@ class TagCandidate(
  *  3) كل المصادر (iTunes, Deezer, MusicBrainz, Last.fm, Discogs, TheAudioDB) بالتوازي.
  *  4) كل خانة بتتاخد من أول مصدر عنده قيمة بترتيب الأفضل للأسوأ. الـ genres بتتجمع من الكل من غير تكرار.
  */
+/** خيار غلاف واحد في شاشة الاختيار. thumbUrl للعرض، fullUrl اللي بيتحمّل لو اتختار. */
+data class CoverOption(
+    val thumbUrl: String,
+    val fullUrl: String,
+    val size: Int,
+    val edition: String
+)
+
 object TagMetadataFetcher {
 
     private const val LASTFM_URL = "https://ws.audioscrobbler.com/2.0/"
@@ -252,6 +260,86 @@ object TagMetadataFetcher {
         line("mbReleaseId", c.mbReleaseId)
         if (c.discogsReleaseId > 0) line("discogsReleaseId", c.discogsReleaseId.toString())
     }
+
+    // ───────────────────────── اختيارات الغلاف من Apple Music ─────────────────────────
+
+    private const val COVER_SIZE = 1200
+
+    private fun artUrl(template: String, size: Int): String = template
+        .replace("{w}", size.toString()).replace("{h}", size.toString())
+        .replace("{c}", "bb").replace("{f}", "jpg")
+
+    /** ألبومات/إصدارات Apple Music اللي غلافها يناسب الأغنية، الأقرب الأول (أقصى max). */
+    suspend fun appleCoverOptions(query: TagQuery, max: Int = 10): List<CoverOption> =
+        withContext(Dispatchers.IO) {
+            try {
+                val token = AppleMusicAuth.token() ?: return@withContext emptyList()
+                val wanted = listOfNotNull(query.album, query.title).map { norm(it) }.filter { it.isNotEmpty() }
+                val term = enc("${query.artist} ${query.album?.takeIf { it.isNotBlank() } ?: query.title}".trim())
+                val storefronts = listOf("us", Locale.getDefault().country.lowercase(Locale.ROOT), "in", "gb")
+                    .filter { it.length == 2 }.distinct()
+                val seen = HashSet<String>()
+                val scored = ArrayList<Pair<Int, CoverOption>>()
+
+                fun add(name: String?, artist: String?, art: JSONObject?) {
+                    val artObj = art ?: return
+                    val template = artObj.optString("url").nullIfBlank() ?: return
+                    if (name.isNullOrBlank() || !seen.add(template)) return
+                    val artistScore = artistSimilar(query.artist, artist)
+                    if (query.artist.isNotBlank() && artistScore == 0) return
+                    val n = norm(name)
+                    if (n.isEmpty()) return
+                    var nameScore = 0
+                    for (w in wanted) {
+                        val sc = when {
+                            n == w -> 3
+                            n.contains(w) || w.contains(n) -> 2
+                            else -> 0
+                        }
+                        if (sc > nameScore) nameScore = sc
+                    }
+                    if (nameScore == 0) return
+                    val original = artObj.optInt("width", COVER_SIZE)
+                    val size = minOf(if (original > 0) original else COVER_SIZE, COVER_SIZE)
+                    scored += (artistScore * 2 + nameScore) to CoverOption(
+                        thumbUrl = artUrl(template, 600),
+                        fullUrl = artUrl(template, size),
+                        size = size,
+                        edition = name
+                    )
+                }
+
+                for (country in storefronts) {
+                    val results = AppleMusicAuth.getJson(
+                        "https://amp-api.music.apple.com/v1/catalog/$country/search" +
+                                "?term=$term&types=albums,songs&limit=10&l=en-US&platform=web",
+                        token
+                    )?.optJSONObject("results")
+                    if (results == null) continue
+
+                    val albums = results.optJSONObject("albums")?.optJSONArray("data")
+                    if (albums != null) {
+                        for (i in 0 until albums.length()) {
+                            val a = albums.optJSONObject(i)?.optJSONObject("attributes")
+                            if (a != null) add(a.optString("name"), a.optString("artistName"), a.optJSONObject("artwork"))
+                        }
+                    }
+                    val songs = results.optJSONObject("songs")?.optJSONArray("data")
+                    if (songs != null) {
+                        for (i in 0 until songs.length()) {
+                            val a = songs.optJSONObject(i)?.optJSONObject("attributes")
+                            if (a != null) add(a.optString("albumName"), a.optString("artistName"), a.optJSONObject("artwork"))
+                        }
+                    }
+                    if (scored.size >= max) break
+                }
+                scored.sortedByDescending { it.first }.map { it.second }.take(max)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
 
     // ───────────────────────── Apple Music (نفس توكن فيديو الألبوم) ─────────────────────────
 
@@ -743,7 +831,8 @@ object TagMetadataFetcher {
         "singer-songwriter" to "Singer-Songwriter", "synthpop" to "Synth-Pop", "synth pop" to "Synth-Pop"
     )
     private val arabicScript = Regex("[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]")
-    private val genreBlacklist = setOf("music", "unknown", "other", "various", "genre", "n/a", "none", "audiobooks")
+    private val genreBlacklist = setOf("music", "unknown", "other", "various", "genre", "n/a", "none", "audiobooks",
+        "world", "country") // World و Country لوحدهم بيتشالوا (لو جاين مع كلمة تانية زي "Country Pop" بيفضلوا)
 
     /**
      * @param lists نتايج المصادر بترتيب الأفضل للأسوأ.
@@ -762,8 +851,16 @@ object TagMetadataFetcher {
     fun priorityGenres(primary: List<List<String>>, fallback: List<List<String>>): List<String> {
         val max = TagSourcesConfig.MAX_GENRES
         val result = LinkedHashMap<String, String>() // lowercase -> للعرض
-        for (list in primary + fallback) {
-            for (g in normalizeGenres(list)) {
+
+        // لو Apple Music رجّع genres ومفيهاش Pop: كلمة "Pop" لوحدها بتتشال من باقي المصادر،
+        // سواء جاية لوحدها أو من نص مقسوم زي "Pop, Rock" أو "Pop/Rock" (بيفضل Rock بس).
+        // "Pop Rock" (genre واحدة فيها مسافة) بتفضل زي ما هي.
+        val appleGenres = normalizeGenres(primary.firstOrNull().orEmpty())
+        val dropPop = appleGenres.isNotEmpty() && appleGenres.none { it.equals("Pop", ignoreCase = true) }
+
+        for (rawList in primary + fallback) {
+            for (g in normalizeGenres(rawList)) {
+                if (dropPop && g.equals("Pop", ignoreCase = true)) continue
                 if (result.size >= max) break
                 result.putIfAbsent(g.lowercase(Locale.ROOT), g)
             }
