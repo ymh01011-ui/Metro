@@ -156,7 +156,7 @@ object TagMetadataFetcher {
         merged.album = pick { it.album }
         merged.artist = pick { it.artist }
         merged.albumArtist = pick { it.albumArtist }
-        merged.year = pick { it.year?.take(4)?.takeIf { y -> y.length == 4 && y.all(Char::isDigit) } }
+        merged.year = bestDate(ordered.map { it.year })
         merged.trackNumber = pick { it.trackNumber }
         merged.trackTotal = pick { it.trackTotal }
         merged.discNumber = pick { it.discNumber }
@@ -196,6 +196,11 @@ object TagMetadataFetcher {
             fallback = listOf(deezerC, mb, audioDbC).map { it?.genres.orEmpty() }
         )
         merged.usedSources = ordered.map { it.source }
+        // آخر حاجة (بعد كل البحث): (feat. X) / (with X) تتشال من العنوان وتروح للفنان
+        splitFeaturing(merged.title, merged.artist).let { (t, a) ->
+            merged.title = t
+            merged.artist = a
+        }
         merged
     }
 
@@ -344,14 +349,19 @@ object TagMetadataFetcher {
     // ───────────────────────── Apple Music (نفس توكن فيديو الألبوم) ─────────────────────────
 
     /** نتيجة Apple Music لوحدها (لما باقي المصادر متعطلة) بنفس شكل النتيجة المدموجة. */
-    private fun singleSource(c: TagCandidate): TagCandidate = TagCandidate(
+    private fun singleSource(c: TagCandidate): TagCandidate {
+        val (cleanTitle, cleanArtist) = splitFeaturing(c.title, c.artist)
+        return singleSourceOf(c, cleanTitle, cleanArtist)
+    }
+
+    private fun singleSourceOf(c: TagCandidate, title: String?, artist: String?): TagCandidate = TagCandidate(
         source = "merged",
-        title = c.title,
+        title = title,
         album = c.album,
-        artist = c.artist,
+        artist = artist,
         albumArtist = c.albumArtist,
         composer = c.composer,
-        year = c.year?.take(4)?.takeIf { y -> y.length == 4 && y.all(Char::isDigit) },
+        year = normalizeDate(c.year),
         trackNumber = c.trackNumber,
         trackTotal = c.trackTotal,
         discNumber = c.discNumber,
@@ -425,7 +435,7 @@ object TagMetadataFetcher {
                     albumArtist = albumAttrs?.optString("artistName").nullIfBlank(),
                     composer = a.optString("composerName").nullIfBlank(),
                     year = (a.optString("releaseDate").nullIfBlank() ?: albumAttrs?.optString("releaseDate").nullIfBlank())
-                        ?.take(4),
+                        ?.take(10),
                     trackNumber = a.optInt("trackNumber").positiveOrNull(),
                     trackTotal = albumAttrs?.optInt("trackCount")?.positiveOrNull(),
                     discNumber = a.optInt("discNumber").positiveOrNull(),
@@ -467,7 +477,7 @@ object TagMetadataFetcher {
             album = o.optString("collectionName").nullIfBlank(),
             artist = o.optString("artistName").nullIfBlank(),
             albumArtist = o.optString("collectionArtistName").nullIfBlank(),
-            year = o.optString("releaseDate").take(4).nullIfBlank(),
+            year = o.optString("releaseDate").take(10).nullIfBlank(),
             trackNumber = o.optInt("trackNumber").positiveOrNull(),
             trackTotal = o.optInt("trackCount").positiveOrNull(),
             discNumber = o.optInt("discNumber").positiveOrNull(),
@@ -515,7 +525,7 @@ object TagMetadataFetcher {
             album = (album?.optString("title") ?: track.optJSONObject("album")?.optString("title")).nullIfBlank(),
             artist = track.optJSONObject("artist")?.optString("name").nullIfBlank(),
             albumArtist = album?.optJSONObject("artist")?.optString("name").nullIfBlank(),
-            year = (album?.optString("release_date") ?: track.optString("release_date")).take(4).nullIfBlank(),
+            year = (album?.optString("release_date") ?: track.optString("release_date")).take(10).nullIfBlank(),
             trackNumber = track.optInt("track_position").positiveOrNull(),
             trackTotal = album?.optInt("nb_tracks")?.positiveOrNull(),
             discNumber = track.optInt("disk_number").positiveOrNull(),
@@ -587,7 +597,7 @@ object TagMetadataFetcher {
             title = rec.optString("title").nullIfBlank(),
             artist = creditName(rec),
             album = rel?.optString("title").nullIfBlank(),
-            year = rel?.optString("date")?.take(4).nullIfBlank(),
+            year = rel?.optString("date")?.take(10).nullIfBlank(),
             trackNumber = trackNo.nullIfBlank(),
             trackTotal = media?.optInt("track-count")?.positiveOrNull(),
             discNumber = media?.optInt("position")?.positiveOrNull(),
@@ -867,6 +877,53 @@ object TagMetadataFetcher {
             if (result.size >= max) break
         }
         return result.values.toList()
+    }
+
+    // ───────────────────────── التاريخ ─────────────────────────
+
+    private val DATE_REGEX = Regex("""^\d{4}(?:-\d{2}(?:-\d{2})?)?""")
+
+    /** بيرجّع YYYY أو YYYY-MM أو YYYY-MM-DD من أول النص، أو null لو مش تاريخ. */
+    private fun normalizeDate(raw: String?): String? = raw?.trim()?.let { DATE_REGEX.find(it)?.value }
+
+    /** أول مصدر فيه سنة صالحة بيحدد السنة، وبعدين ناخد أكمل تاريخ لنفس السنة من أي مصدر. */
+    private fun bestDate(raw: List<String?>): String? {
+        val dates = raw.mapNotNull { normalizeDate(it) }
+        val first = dates.firstOrNull() ?: return null
+        val year = first.take(4)
+        return dates.filter { it.startsWith(year) }.maxByOrNull { it.length } ?: first
+    }
+
+    // ───────────────────────── feat. / with ─────────────────────────
+
+    private val FEAT_REGEX =
+        Regex("""\s*[(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s+([^)\]]+?)\s*[)\]]""", RegexOption.IGNORE_CASE)
+    private val JOINER_RUN = Regex("""(?:\s*(?:&|,|;|/)\s*){2,}""")
+    private val JOINER_TAIL = Regex(
+        """(?:\s*(?:&|,|;|/|\band\b|\bx\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b))+\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val JOINER_HEAD = Regex("""^\s*(?:(?:&|,|;|/|\band\b|\bx\b)\s*)+""", RegexOption.IGNORE_CASE)
+
+    /**
+     * "Stateside (with Zara Larsson)" أو "(feat. Zara Larsson)" ->
+     * العنوان "Stateside" والفنان "PinkPantheress feat. Zara Larsson".
+     * لو اسم الضيف موجود أصلًا في الفنان (زي "PinkPantheress & Zara Larsson") بيتعاد ترتيبه بنفس الشكل.
+     */
+    private fun splitFeaturing(title: String?, artist: String?): Pair<String?, String?> {
+        if (title.isNullOrBlank()) return title to artist
+        val names = FEAT_REGEX.findAll(title).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+        if (names.isEmpty()) return title to artist
+
+        val cleanTitle = title.replace(FEAT_REGEX, "").trim().ifEmpty { title }
+        val featured = names.joinToString(" & ")
+
+        var main = artist.orEmpty().trim()
+        for (n in names) main = main.replace(n, "", ignoreCase = true)
+        main = main.replace(JOINER_RUN, " & ").replace(JOINER_TAIL, "").replace(JOINER_HEAD, "").trim()
+
+        val newArtist = if (main.isEmpty()) featured else "$main feat. $featured"
+        return cleanTitle to newArtist
     }
 
     fun mergeGenres(lists: List<List<String>>): List<String> {
