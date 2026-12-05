@@ -38,7 +38,7 @@ import android.view.ViewTreeObserver
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.widget.ActionMenuView
-import androidx.appcompat.widget.PopupMenu
+import code.name.monkey.retromusic.views.GlassPopupMenu
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.children
 import androidx.core.content.ContextCompat
@@ -231,7 +231,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             toggleFavorite(MusicPlayerRemote.currentSong)
         }
         binding.moreCircleButton?.setOnClickListener { anchor ->
-            PopupMenu(requireContext(), anchor).apply {
+            GlassPopupMenu(requireContext(), anchor).apply {
                 menuInflater.inflate(R.menu.menu_player_blur_overflow, menu)
                 setOnMenuItemClickListener { onMenuItemClick(it) }
                 show()
