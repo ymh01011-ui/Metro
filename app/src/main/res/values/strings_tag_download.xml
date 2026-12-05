@@ -20,4 +20,7 @@
     <string name="cover_picker_front">Front</string>
     <string name="cover_picker_cancel">Cancel</string>
     <string name="cover_picker_use">Use cover</string>
+    <string name="tag_picker_title">Choose a match</string>
+    <string name="tag_picker_results">%1$d results</string>
+    <string name="tag_picker_use">Use tags</string>
 </resources>
