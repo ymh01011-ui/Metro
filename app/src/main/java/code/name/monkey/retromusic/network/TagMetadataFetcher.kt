@@ -29,7 +29,10 @@ object TagSourcesConfig {
     const val USER_AGENT = "MetroMusicPlayer/1.0 (https://github.com/ymh01011-ui/Metro)"
 
     /** أقصى عدد genres في النتيجة */
-    const val MAX_GENRES = Int.MAX_VALUE // من غير حد أقصى (كان 5)
+    const val MAX_GENRES = Int.MAX_VALUE // من غير حد أقصى
+
+    /** في الضغطة المطوّلة: لو المصادر الأساسية جمعت أقل من كده، بنكمّل من الباقيين ونقف عنده. */
+    const val FILL_GENRES_TO = 5
 
     /**
      * مؤقتًا: true = Apple Music بس (بنفس التوكن والهيدرز بتوع فيديو الألبوم) وباقي المصادر متعطلة.
@@ -201,10 +204,11 @@ object TagMetadataFetcher {
             merged.composer = discogsComposer(discogsC.discogsReleaseId, merged.title ?: base.title)
         }
 
-        // الـ genres: Apple Music ثم iTunes ثم Discogs، والباقي (Deezer, MusicBrainz, TheAudioDB) لو ناقص
+        // الـ genres: Apple Music ثم iTunes ثم Deezer ثم Discogs (مفتوحين من غير حد)،
+        // ولو جمعوا أقل من 5 بنكمّل من MusicBrainz ثم TheAudioDB ونقف عند 5
         merged.genres = priorityGenres(
-            primary = listOf(apple, itunes, discogsC).map { it?.genres.orEmpty() },
-            fallback = listOf(deezerC, mb, audioDbC).map { it?.genres.orEmpty() }
+            primary = listOf(apple, itunes, deezerC, discogsC).map { it?.genres.orEmpty() },
+            fallback = listOf(mb, audioDbC).map { it?.genres.orEmpty() }
         )
         merged.usedSources = ordered.map { it.source }
         // آخر حاجة (بعد كل البحث): (feat. X) / (with X) تتشال من العنوان وتروح للفنان
@@ -934,15 +938,15 @@ object TagMetadataFetcher {
     private fun genreKey(g: String): String = g.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
 
     /**
-     * genres بالأولوية، من غير حد أقصى وبدون تكرار:
-     *  - بياخد كل genres المصادر الأساسية (primary: Apple Music ثم iTunes ثم Discogs) بالترتيب.
-     *  - بعدهم المصادر التانية (fallback: Deezer ثم MusicBrainz ثم TheAudioDB) بالترتيب برضه، كلهم مفتوحين.
+     * genres بالأولوية وبدون تكرار:
+     *  - المصادر الأساسية (primary: Apple Music ثم iTunes ثم Deezer ثم Discogs) بالترتيب، مفتوحة من غير حد.
+     *  - لو الأساسية جمعت أقل من [TagSourcesConfig.FILL_GENRES_TO] (5)، بنكمّل من fallback
+     *    (MusicBrainz ثم TheAudioDB) بالترتيب ونقف عند 5.
      *  - لو Apple Music رجّع genres ومفيهاش واحدة من (Pop, Rock, Alternative, Rap, Hip-Hop, Electronic)،
      *    الكلمة دي لوحدها بتتشال من باقي المصادر، حتى لو جاية من نص مقسوم زي "Pop, Rock" (بيفضل Rock بس
      *    لو Rock موجودة في Apple Music). "Pop Rock" و"Alternative Rock" (genre واحدة فيها مسافة) بتفضل.
      */
     fun priorityGenres(primary: List<List<String>>, fallback: List<List<String>>): List<String> {
-        val max = TagSourcesConfig.MAX_GENRES
         val result = LinkedHashMap<String, String>() // lowercase -> للعرض
 
         val appleGenres = normalizeGenres(primary.firstOrNull().orEmpty())
@@ -950,18 +954,20 @@ object TagMetadataFetcher {
         val dropKeys: Set<String> =
             if (appleGenres.isEmpty()) emptySet() else FILTERED_GENRES.filter { it !in appleKeys }.toSet()
 
-        fun collect(lists: List<List<String>>) {
+        fun collect(lists: List<List<String>>, cap: Int) {
             for (rawList in lists) {
                 for (g in normalizeGenres(rawList)) {
                     if (genreKey(g) in dropKeys) continue
-                    if (result.size >= max) return
+                    if (result.size >= cap) return
                     result.putIfAbsent(g.lowercase(Locale.ROOT), g)
                 }
             }
         }
 
-        collect(primary)
-        collect(fallback)
+        collect(primary, TagSourcesConfig.MAX_GENRES)
+        if (result.size < TagSourcesConfig.FILL_GENRES_TO) {
+            collect(fallback, TagSourcesConfig.FILL_GENRES_TO)
+        }
         return result.values.toList()
     }
 
