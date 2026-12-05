@@ -51,6 +51,10 @@
         android:orderInCategory="8"
         android:title="@string/action_set_as_ringtone" />
     <item
+        android:id="@+id/action_tag_editor"
+        android:orderInCategory="8"
+        android:title="@string/action_tag_editor" />
+    <item
         android:id="@+id/action_clear_playing_queue"
         android:orderInCategory="9"
         android:title="@string/action_clear_playing_queue" />
