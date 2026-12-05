@@ -111,7 +111,13 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
         supportFragmentManager.setFragmentResultListener(CoverArtPickerSheet.REQUEST_KEY, this) { _, bundle ->
             bundle.getString(CoverArtPickerSheet.RESULT_URL)?.let { loadImageFromFile(Uri.parse(it)) }
         }
-        binding.downloadTagsButton.setOnClickListener { downloadTags(coverOnly = false) }
+        binding.downloadTagsButton.setOnClickListener { chooseTags() }
+        // اختيار أغنية من نتايج Apple Music
+        supportFragmentManager.setFragmentResultListener(TagResultPickerSheet.REQUEST_KEY, this) { _, bundle ->
+            val id = bundle.getString(TagResultPickerSheet.RESULT_ID)
+            val country = bundle.getString(TagResultPickerSheet.RESULT_COUNTRY)
+            if (id != null && country != null) applyAppleSong(id, country)
+        }
         // ضغطة مطوّلة: كل المصادر (Apple Music أساسي والباقي بيكمّل الخانات الفاضية)
         binding.downloadTagsButton.setOnLongClickListener {
             downloadTags(coverOnly = false, fullMode = true)
@@ -177,6 +183,46 @@ class SongTagEditorActivity : AbsTagEditorActivity<ActivitySongTagEditorBinding>
                 return@launch
             }
             if (coverOnly) applyCover(result) else applyTags(result)
+        }
+    }
+
+    /** الضغطة العادية: بيجيب نتايج بحث أغاني من Apple Music وبيفتحها في شاشة الاختيار. */
+    private fun chooseTags() {
+        val query = buildQuery()
+        setDownloading(true)
+        lifecycleScope.launch {
+            val options = try {
+                TagMetadataFetcher.appleSongOptions(query)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            setDownloading(false)
+            if (options.isEmpty()) {
+                toast(getString(R.string.tag_not_found))
+                return@launch
+            }
+            if (!supportFragmentManager.isStateSaved) {
+                TagResultPickerSheet.newInstance(options, "Apple Music")
+                    .show(supportFragmentManager, "tag_result_picker")
+            }
+        }
+    }
+
+    /** بيجيب تاجات الأغنية اللي اتختارت وبيملا بيها الخانات. */
+    private fun applyAppleSong(id: String, country: String) {
+        setDownloading(true)
+        lifecycleScope.launch {
+            val result = try {
+                TagMetadataFetcher.appleTagsById(id, country)
+            } catch (e: Exception) {
+                null
+            }
+            setDownloading(false)
+            if (result == null) {
+                toast(getString(R.string.tag_not_found))
+                return@launch
+            }
+            applyTags(result)
         }
     }
 
