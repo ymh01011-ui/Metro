@@ -29,7 +29,7 @@ object TagSourcesConfig {
     const val USER_AGENT = "MetroMusicPlayer/1.0 (https://github.com/ymh01011-ui/Metro)"
 
     /** أقصى عدد genres في النتيجة */
-    const val MAX_GENRES = 5
+    const val MAX_GENRES = Int.MAX_VALUE // من غير حد أقصى (كان 5)
 
     /**
      * مؤقتًا: true = Apple Music بس (بنفس التوكن والهيدرز بتوع فيديو الألبوم) وباقي المصادر متعطلة.
@@ -844,38 +844,40 @@ object TagMetadataFetcher {
     private val genreBlacklist = setOf("music", "unknown", "other", "various", "genre", "n/a", "none", "audiobooks",
         "world", "country") // World و Country لوحدهم بيتشالوا (لو جاين مع كلمة تانية زي "Country Pop" بيفضلوا)
 
+    private val FILTERED_GENRES = setOf("pop", "rock", "alternative", "rap", "hiphop", "electronic")
+
+    /** "Hip Hop" و"Hip-Hop" و"HipHop" يبقوا نفس المفتاح. */
+    private fun genreKey(g: String): String = g.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
     /**
-     * @param lists نتايج المصادر بترتيب الأفضل للأسوأ.
-     *
-     * الخوارزمية:
-     *  1) المصادر اللي بترجّع genre واحدة: ناخدهم كلهم (من غير تكرار).
-     *  2) المصادر اللي بترجّع أكتر من واحدة: ناخد أول genre من كل مصدر، ولو متكررة ناخد اللي بعدها
-     *     من نفس المصدر.
-     *  3) لو لسه مكملناش [TagSourcesConfig.MAX_GENRES]، نكرر الدور على المصادر المتعددة (التانية، فالتالتة...)
-     *     لحد ما نكمل أو المصادر تخلص.
-     */
-    /**
-     * genres بالأولوية: بياخد من مصادر primary بالترتيب (واحد ورا التاني)، ولو لسه أقل من الحد الأقصى
-     * بيكمّل من fallback بالترتيب. من غير تكرار، وأقصى MAX_GENRES.
+     * genres بالأولوية، من غير حد أقصى وبدون تكرار:
+     *  - بياخد كل genres المصادر الأساسية (primary: Apple Music ثم iTunes ثم Discogs) بالترتيب.
+     *  - المصادر التانية (fallback: Deezer ثم MusicBrainz ثم TheAudioDB) بتتستخدم بس لو الأساسية مرجّعتش حاجة.
+     *  - لو Apple Music رجّع genres ومفيهاش واحدة من (Pop, Rock, Alternative, Rap, Hip-Hop, Electronic)،
+     *    الكلمة دي لوحدها بتتشال من باقي المصادر، حتى لو جاية من نص مقسوم زي "Pop, Rock" (بيفضل Rock بس
+     *    لو Rock موجودة في Apple Music). "Pop Rock" و"Alternative Rock" (genre واحدة فيها مسافة) بتفضل.
      */
     fun priorityGenres(primary: List<List<String>>, fallback: List<List<String>>): List<String> {
         val max = TagSourcesConfig.MAX_GENRES
         val result = LinkedHashMap<String, String>() // lowercase -> للعرض
 
-        // لو Apple Music رجّع genres ومفيهاش Pop: كلمة "Pop" لوحدها بتتشال من باقي المصادر،
-        // سواء جاية لوحدها أو من نص مقسوم زي "Pop, Rock" أو "Pop/Rock" (بيفضل Rock بس).
-        // "Pop Rock" (genre واحدة فيها مسافة) بتفضل زي ما هي.
         val appleGenres = normalizeGenres(primary.firstOrNull().orEmpty())
-        val dropPop = appleGenres.isNotEmpty() && appleGenres.none { it.equals("Pop", ignoreCase = true) }
+        val appleKeys = appleGenres.map { genreKey(it) }.toSet()
+        val dropKeys: Set<String> =
+            if (appleGenres.isEmpty()) emptySet() else FILTERED_GENRES.filter { it !in appleKeys }.toSet()
 
-        for (rawList in primary + fallback) {
-            for (g in normalizeGenres(rawList)) {
-                if (dropPop && g.equals("Pop", ignoreCase = true)) continue
-                if (result.size >= max) break
-                result.putIfAbsent(g.lowercase(Locale.ROOT), g)
+        fun collect(lists: List<List<String>>) {
+            for (rawList in lists) {
+                for (g in normalizeGenres(rawList)) {
+                    if (genreKey(g) in dropKeys) continue
+                    if (result.size >= max) return
+                    result.putIfAbsent(g.lowercase(Locale.ROOT), g)
+                }
             }
-            if (result.size >= max) break
         }
+
+        collect(primary)
+        if (result.isEmpty()) collect(fallback)
         return result.values.toList()
     }
 
@@ -926,6 +928,16 @@ object TagMetadataFetcher {
         return cleanTitle to newArtist
     }
 
+    /**
+     * @param lists نتايج المصادر بترتيب الأفضل للأسوأ.
+     *
+     * الخوارزمية:
+     *  1) المصادر اللي بترجّع genre واحدة: ناخدهم كلهم (من غير تكرار).
+     *  2) المصادر اللي بترجّع أكتر من واحدة: ناخد أول genre من كل مصدر، ولو متكررة ناخد اللي بعدها
+     *     من نفس المصدر.
+     *  3) لو لسه مكملناش [TagSourcesConfig.MAX_GENRES]، نكرر الدور على المصادر المتعددة (التانية، فالتالتة...)
+     *     لحد ما نكمل أو المصادر تخلص.
+     */
     fun mergeGenres(lists: List<List<String>>): List<String> {
         val max = TagSourcesConfig.MAX_GENRES
         val result = LinkedHashMap<String, String>() // lowercase -> للعرض
