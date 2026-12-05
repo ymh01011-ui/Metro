@@ -78,6 +78,17 @@ class TagCandidate(
  *  3) كل المصادر (iTunes, Deezer, MusicBrainz, Last.fm, Discogs, TheAudioDB) بالتوازي.
  *  4) كل خانة بتتاخد من أول مصدر عنده قيمة بترتيب الأفضل للأسوأ. الـ genres بتتجمع من الكل من غير تكرار.
  */
+/** أغنية واحدة من نتايج بحث Apple Music في شاشة اختيار التاجات. */
+data class AppleSongOption(
+    val id: String,
+    val country: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val year: String,
+    val thumbUrl: String
+)
+
 /** خيار غلاف واحد في شاشة الاختيار. thumbUrl للعرض، fullUrl اللي بيتحمّل لو اتختار. */
 data class CoverOption(
     val thumbUrl: String,
@@ -399,52 +410,125 @@ object TagMetadataFetcher {
                     }
                 }
                 val hit = best ?: continue // مش موجودة في البلد دي، جرّب اللي بعدها
-                val a = hit.optJSONObject("attributes") ?: continue
-
-                // تفاصيل الألبوم (عدد التراكات، فنان الألبوم، الغلاف). لو فشل بنكمل بنتيجة البحث.
-                val albumAttrs = try {
-                    AppleMusicAuth.getJson(
-                        "https://amp-api.music.apple.com/v1/catalog/$country/songs/${hit.optString("id")}" +
-                                "?include=albums&l=en-US&platform=web",
-                        token
-                    )?.optJSONArray("data")?.optJSONObject(0)
-                        ?.optJSONObject("relationships")?.optJSONObject("albums")
-                        ?.optJSONArray("data")?.optJSONObject(0)?.optJSONObject("attributes")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    null
-                }
-
-                val genres = mutableListOf<String>()
-                a.optJSONArray("genreNames")?.let { arr -> for (k in 0 until arr.length()) genres += arr.optString(k) }
-                if (genres.isEmpty()) {
-                    albumAttrs?.optJSONArray("genreNames")
-                        ?.let { arr -> for (k in 0 until arr.length()) genres += arr.optString(k) }
-                }
-
-                val artworkUrl = (a.optJSONObject("artwork") ?: albumAttrs?.optJSONObject("artwork"))
-                    ?.optString("url").nullIfBlank()
-                    ?.replace("{w}", "1200")?.replace("{h}", "1200")
-
-                return@withContext TagCandidate(
-                    source = "Apple Music",
-                    title = a.optString("name").nullIfBlank(),
-                    album = (a.optString("albumName").nullIfBlank() ?: albumAttrs?.optString("name").nullIfBlank()),
-                    artist = a.optString("artistName").nullIfBlank(),
-                    albumArtist = albumAttrs?.optString("artistName").nullIfBlank(),
-                    composer = a.optString("composerName").nullIfBlank(),
-                    year = (a.optString("releaseDate").nullIfBlank() ?: albumAttrs?.optString("releaseDate").nullIfBlank())
-                        ?.take(10),
-                    trackNumber = a.optInt("trackNumber").positiveOrNull(),
-                    trackTotal = albumAttrs?.optInt("trackCount")?.positiveOrNull(),
-                    discNumber = a.optInt("discNumber").positiveOrNull(),
-                    coverUrl = artworkUrl,
-                    genres = genres,
-                    isrc = a.optString("isrc").nullIfBlank()
-                )
+                val built = buildAppleCandidate(country, hit, token)
+                if (built != null) return@withContext built
             }
             null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** بيبني نتيجة Apple Music كاملة من أغنية (بيجيب تفاصيل الألبوم من طلب تاني). */
+    private fun buildAppleCandidate(country: String, hit: JSONObject, token: String): TagCandidate? {
+        val a = hit.optJSONObject("attributes") ?: return null
+
+        // تفاصيل الألبوم (عدد التراكات، فنان الألبوم، الغلاف). لو فشل بنكمل بنتيجة البحث.
+        val albumAttrs = try {
+            AppleMusicAuth.getJson(
+                "https://amp-api.music.apple.com/v1/catalog/$country/songs/${hit.optString("id")}" +
+                        "?include=albums&l=en-US&platform=web",
+                token
+            )?.optJSONArray("data")?.optJSONObject(0)
+                ?.optJSONObject("relationships")?.optJSONObject("albums")
+                ?.optJSONArray("data")?.optJSONObject(0)?.optJSONObject("attributes")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+
+        val genres = mutableListOf<String>()
+        a.optJSONArray("genreNames")?.let { arr -> for (k in 0 until arr.length()) genres += arr.optString(k) }
+        if (genres.isEmpty()) {
+            albumAttrs?.optJSONArray("genreNames")
+                ?.let { arr -> for (k in 0 until arr.length()) genres += arr.optString(k) }
+        }
+
+        val artworkUrl = (a.optJSONObject("artwork") ?: albumAttrs?.optJSONObject("artwork"))
+            ?.optString("url").nullIfBlank()
+            ?.replace("{w}", "1200")?.replace("{h}", "1200")
+
+        return TagCandidate(
+            source = "Apple Music",
+            title = a.optString("name").nullIfBlank(),
+            album = (a.optString("albumName").nullIfBlank() ?: albumAttrs?.optString("name").nullIfBlank()),
+            artist = a.optString("artistName").nullIfBlank(),
+            albumArtist = albumAttrs?.optString("artistName").nullIfBlank(),
+            composer = a.optString("composerName").nullIfBlank(),
+            year = (a.optString("releaseDate").nullIfBlank() ?: albumAttrs?.optString("releaseDate").nullIfBlank())
+                ?.take(10),
+            trackNumber = a.optInt("trackNumber").positiveOrNull(),
+            trackTotal = albumAttrs?.optInt("trackCount")?.positiveOrNull(),
+            discNumber = a.optInt("discNumber").positiveOrNull(),
+            coverUrl = artworkUrl,
+            genres = genres,
+            isrc = a.optString("isrc").nullIfBlank()
+        )
+    }
+
+    // ───────────────────────── نتايج بحث الأغاني (شاشة الاختيار) ─────────────────────────
+
+    /** أغاني Apple Music المطابقة للبحث، الأقرب الأول (أقصى max). */
+    suspend fun appleSongOptions(query: TagQuery, max: Int = 10): List<AppleSongOption> =
+        withContext(Dispatchers.IO) {
+            try {
+                val token = AppleMusicAuth.token() ?: return@withContext emptyList()
+                val storefronts = listOf("us", Locale.getDefault().country.lowercase(Locale.ROOT), "in", "gb")
+                    .filter { it.length == 2 }.distinct()
+                val term = enc("${query.artist} ${query.title}".trim())
+                val seen = HashSet<String>()
+                val scored = ArrayList<Pair<Int, AppleSongOption>>()
+
+                for (country in storefronts) {
+                    val songs = AppleMusicAuth.getJson(
+                        "https://amp-api.music.apple.com/v1/catalog/$country/search" +
+                                "?term=$term&types=songs&limit=15&l=en-US&platform=web",
+                        token
+                    )?.optJSONObject("results")?.optJSONObject("songs")?.optJSONArray("data")
+                    if (songs == null) continue
+
+                    for (i in 0 until songs.length()) {
+                        val o = songs.optJSONObject(i) ?: continue
+                        val a = o.optJSONObject("attributes") ?: continue
+                        val id = o.optString("id")
+                        if (id.isEmpty() || !seen.add(id)) continue
+                        val name = a.optString("name")
+                        val artist = a.optString("artistName")
+                        val album = a.optString("albumName")
+                        val template = a.optJSONObject("artwork")?.optString("url").orEmpty()
+                        scored += matchScore(query, name, artist, album) to AppleSongOption(
+                            id = id,
+                            country = country,
+                            title = name,
+                            artist = artist,
+                            album = album,
+                            year = a.optString("releaseDate").take(10),
+                            thumbUrl = if (template.isEmpty()) "" else artUrl(template, 300)
+                        )
+                    }
+                    if (scored.size >= max) break
+                }
+                scored.sortedByDescending { it.first }.map { it.second }.take(max)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+
+    /** تاجات أغنية Apple Music اللي اتختارت من الشاشة (بنفس تنضيف feat. والتاريخ والـ genres). */
+    suspend fun appleTagsById(id: String, country: String): TagCandidate? = withContext(Dispatchers.IO) {
+        try {
+            val token = AppleMusicAuth.token() ?: return@withContext null
+            val hit = AppleMusicAuth.getJson(
+                "https://amp-api.music.apple.com/v1/catalog/$country/songs/$id?l=en-US&platform=web",
+                token
+            )?.optJSONArray("data")?.optJSONObject(0) ?: return@withContext null
+            val c = buildAppleCandidate(country, hit, token) ?: return@withContext null
+            singleSource(c)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
