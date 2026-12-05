@@ -852,7 +852,7 @@ object TagMetadataFetcher {
     /**
      * genres بالأولوية، من غير حد أقصى وبدون تكرار:
      *  - بياخد كل genres المصادر الأساسية (primary: Apple Music ثم iTunes ثم Discogs) بالترتيب.
-     *  - المصادر التانية (fallback: Deezer ثم MusicBrainz ثم TheAudioDB) بتتستخدم بس لو الأساسية مرجّعتش حاجة.
+     *  - بعدهم المصادر التانية (fallback: Deezer ثم MusicBrainz ثم TheAudioDB) بالترتيب برضه، كلهم مفتوحين.
      *  - لو Apple Music رجّع genres ومفيهاش واحدة من (Pop, Rock, Alternative, Rap, Hip-Hop, Electronic)،
      *    الكلمة دي لوحدها بتتشال من باقي المصادر، حتى لو جاية من نص مقسوم زي "Pop, Rock" (بيفضل Rock بس
      *    لو Rock موجودة في Apple Music). "Pop Rock" و"Alternative Rock" (genre واحدة فيها مسافة) بتفضل.
@@ -877,7 +877,7 @@ object TagMetadataFetcher {
         }
 
         collect(primary)
-        if (result.isEmpty()) collect(fallback)
+        collect(fallback)
         return result.values.toList()
     }
 
