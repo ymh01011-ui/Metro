@@ -6,8 +6,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fitsSystemWindows="true"
-    android:orientation="vertical"
-    android:paddingBottom="@dimen/mini_player_height">
+    android:orientation="vertical">
 
     <com.google.android.material.appbar.MaterialToolbar
         android:id="@+id/toolbar"
@@ -258,4 +257,10 @@
         app:icon="@drawable/ic_cloud_download"
         app:iconGravity="textStart"
         app:iconPadding="10dp" />
+
+    <!-- Room for the mini player, which floats over the bottom of the screen.
+         (paddingBottom does not work here: fitsSystemWindows replaces it.) -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="76dp" />
 </LinearLayout>
