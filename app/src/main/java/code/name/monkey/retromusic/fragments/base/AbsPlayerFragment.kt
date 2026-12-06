@@ -24,6 +24,7 @@ import android.media.MediaMetadataRetriever
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
@@ -253,6 +254,20 @@ abstract class AbsPlayerFragment(@LayoutRes layout: Int) : AbsMusicServiceFragme
         )
         item.isChecked = PreferenceUtil.showLyrics
         item.icon = drawable
+        attachLyricsLongPress()
+    }
+
+    /** Long press on the lyrics button opens the lyrics download / edit page. */
+    private fun attachLyricsLongPress() {
+        val toolbar = playerToolbar() ?: return
+        toolbar.post {
+            toolbar.findViewById<View>(R.id.action_toggle_lyrics)?.setOnLongClickListener { button ->
+                if (!isAdded) return@setOnLongClickListener false
+                button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                goToLyricsDownload(requireActivity())
+                true
+            }
+        }
     }
 
     open fun bigCoverImage(): View? = playerAlbumCoverFragment?.currentCoverImage()
@@ -518,6 +533,22 @@ fun goToAlbum(activity: Activity) {
         findNavController(R.id.fragment_container).navigate(
             R.id.albumDetailsFragment,
             bundleOf(EXTRA_ALBUM_ID to song.albumId)
+        )
+    }
+}
+
+fun goToLyricsDownload(activity: Activity) {
+    if (activity !is MainActivity) return
+    activity.apply {
+        setBottomNavVisibility(false)
+        if (getBottomSheetBehavior().state == BottomSheetBehavior.STATE_EXPANDED) {
+            collapsePanel()
+        }
+
+        findNavController(R.id.fragment_container).navigate(
+            R.id.lyrics_download_fragment,
+            null,
+            navOptions { launchSingleTop = true }
         )
     }
 }
