@@ -61,6 +61,7 @@ import code.name.monkey.retromusic.glide.RetroGlideExtension
 import code.name.monkey.retromusic.glide.RetroGlideExtension.simpleSongCoverOptions
 import code.name.monkey.retromusic.glide.crossfadeListener
 import code.name.monkey.retromusic.helper.MusicPlayerRemote
+import code.name.monkey.retromusic.lyrics.download.LyricsRevision
 import code.name.monkey.retromusic.lyrics.word.AppleLyricsView
 import code.name.monkey.retromusic.lyrics.word.WordLyricsLoader
 import code.name.monkey.retromusic.model.Song
@@ -376,6 +377,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     private var lyricsConfigured = false
     private var lyricsLoadJob: Job? = null
     private var lyricsLoadedSongId = -1L // song whose lyrics are on the view
+    private var lyricsRevisionSeen = LyricsRevision.value
     private var lyricsLoadingSongId = -1L // song whose lyrics are being read
 
     private fun prepareLyricsView(v: AppleLyricsView) {
@@ -984,6 +986,12 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         viewResumed = true
         updateLiquidMotion()
         fullCover?.onResume()
+        if (LyricsRevision.value != lyricsRevisionSeen) {
+            // Lyrics were downloaded or edited meanwhile
+            lyricsRevisionSeen = LyricsRevision.value
+            lyricsLoadedSongId = -1L
+            loadLyrics()
+        }
     }
 
     override fun onDestroyView() {
