@@ -93,6 +93,29 @@ private fun joinPieces(pieces: List<Piece>): Pair<String, List<LyricWord>> {
 
 private val WHITESPACE = Regex("\\s+")
 
+private const val AGENT_GROUP = "v1000"
+
+/**
+ * The agent drawn on the normal side. Converters often give "v1" to whoever sings first, not to
+ * the lead singer, so the agent with the most lines wins; on a tie the first one in the file.
+ */
+private fun mainAgent(agents: List<String?>): String? {
+    val counts = LinkedHashMap<String, Int>()
+    for (agent in agents) {
+        if (agent == null || agent == AGENT_GROUP) continue
+        counts[agent] = (counts[agent] ?: 0) + 1
+    }
+    var best: String? = null
+    var bestCount = 0
+    for ((agent, count) in counts) {
+        if (count > bestCount) {
+            best = agent
+            bestCount = count
+        }
+    }
+    return best
+}
+
 // -------------------------------------------------------------------------------------------
 // LRC / Enhanced LRC
 // -------------------------------------------------------------------------------------------
@@ -190,7 +213,7 @@ private object LrcParser {
             }
         }
 
-        val firstAgent = merged.firstNotNullOfOrNull { it.agent }
+        val firstAgent = mainAgent(merged.map { it.agent })
         return merged.mapIndexed { index, draft ->
             var next = UNKNOWN
             for (i in index + 1 until merged.size) {
@@ -233,7 +256,7 @@ private object LrcParser {
                     )
                 },
                 isOpposite = draft.agent != null && draft.agent != firstAgent &&
-                        draft.agent != "v1000",
+                        draft.agent != AGENT_GROUP,
                 translation = draft.translation
             )
         }
@@ -335,7 +358,10 @@ private object TtmlParser {
         val translations = headerTranslations(document.documentElement)
 
         val lines = ArrayList<LyricLine>(paragraphs.length)
-        var firstAgent: String? = null
+        val firstAgent = mainAgent(
+            (0 until paragraphs.length).mapNotNull { paragraphs.item(it) as? Element }
+                .map { it.getAttribute("ttm:agent").ifEmpty { null } }
+        )
 
         for (i in 0 until paragraphs.length) {
             val p = paragraphs.item(i) as? Element ?: continue
@@ -343,7 +369,6 @@ private object TtmlParser {
             readChildren(p, parsed)
 
             val agent = p.getAttribute("ttm:agent").ifEmpty { null }
-            if (firstAgent == null && agent != "v1000") firstAgent = agent
 
             val (text, words) =
                 if (parsed.pieces.isEmpty()) {
@@ -376,7 +401,7 @@ private object TtmlParser {
                     text = text,
                     words = words,
                     background = background,
-                    isOpposite = agent != null && agent != firstAgent && agent != "v1000",
+                    isOpposite = agent != null && agent != firstAgent && agent != AGENT_GROUP,
                     translation = parsed.translation
                         ?: translations[p.getAttribute("itunes:key")]
                 )
