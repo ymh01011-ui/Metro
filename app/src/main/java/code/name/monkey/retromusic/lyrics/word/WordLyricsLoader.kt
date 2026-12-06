@@ -15,6 +15,7 @@ package code.name.monkey.retromusic.lyrics.word
 
 import android.os.Environment
 import android.util.Log
+import code.name.monkey.retromusic.lyrics.download.LyricsStore
 import code.name.monkey.retromusic.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,6 +37,8 @@ object WordLyricsLoader {
      * kind, the first source in the list wins. Returns null when nothing is synced.
      */
     suspend fun load(song: Song): WordLyrics? = withContext(Dispatchers.IO) {
+        // Lyrics downloaded or edited in the app win over every file and tag
+        LyricsStore.read(song)?.let { WordLyricsParser.parse(it) }?.let { return@withContext it }
         var lineTimed: WordLyrics? = null
         for (read in sources(song)) {
             val lyrics = WordLyricsParser.parse(read()) ?: continue
