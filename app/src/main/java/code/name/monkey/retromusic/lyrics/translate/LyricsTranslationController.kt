@@ -122,7 +122,12 @@ class LyricsTranslationController(
             val translated = LyricsTranslator.translate(context, song, lyrics)
             updateButton()
             if (translated == null) {
-                Toast.makeText(context, R.string.lyrics_translation_failed, Toast.LENGTH_SHORT).show()
+                val reason = LyricsTranslator.lastError
+                if (reason.isNotBlank()) {
+                    Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(context, R.string.lyrics_translation_failed, Toast.LENGTH_SHORT).show()
+                }
                 return@launch
             }
             shownLanguage = LyricsTranslator.targetLanguage()
