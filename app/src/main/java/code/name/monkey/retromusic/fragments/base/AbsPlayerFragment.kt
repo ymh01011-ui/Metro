@@ -47,6 +47,7 @@ import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.activities.MainActivity
 import code.name.monkey.retromusic.activities.tageditor.AbsTagEditorActivity
 import code.name.monkey.retromusic.activities.tageditor.SongTagEditorActivity
+import code.name.monkey.retromusic.lyrics.download.LyricsEditorActivity
 import code.name.monkey.retromusic.db.PlaylistEntity
 import code.name.monkey.retromusic.db.toSongEntity
 import code.name.monkey.retromusic.dialogs.*
@@ -538,19 +539,10 @@ fun goToAlbum(activity: Activity) {
 }
 
 fun goToLyricsDownload(activity: Activity) {
-    if (activity !is MainActivity) return
-    activity.apply {
-        setBottomNavVisibility(false)
-        if (getBottomSheetBehavior().state == BottomSheetBehavior.STATE_EXPANDED) {
-            collapsePanel()
-        }
-
-        findNavController(R.id.fragment_container).navigate(
-            R.id.lyrics_download_fragment,
-            null,
-            navOptions { launchSingleTop = true }
-        )
-    }
+    // Same way the tag editor opens: its own screen on top of the app
+    val intent = Intent(activity, LyricsEditorActivity::class.java)
+    intent.putExtra(AbsTagEditorActivity.EXTRA_ID, MusicPlayerRemote.currentSong.id)
+    activity.startActivity(intent)
 }
 
 fun goToLyrics(activity: Activity) {
