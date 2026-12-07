@@ -38,6 +38,7 @@ object LyricsTranslator {
     private const val TAG = "LyricsTranslator"
     private const val CHUNK = 25
     private const val SETTING_DEVICE = "auto"
+    private const val AI_MODEL = "gemini-2.5-flash"
 
     /** The language code lines are translated into right now. */
     fun targetLanguage(): String {
@@ -87,7 +88,7 @@ object LyricsTranslator {
             // Only lines with letters are worth translating (not "♪" or "...")
             val indexes = lyrics.lines.indices.filter { i -> lyrics.lines[i].text.any { it.isLetter() } }
             try {
-                for (chunk in indexes.chunked(CHUNK)) {
+                for (chunk in indexes.chunked(if (PreferenceUtil.lyricsTranslationApiKey.isNotBlank()) 150 else CHUNK)) {
                     val texts = chunk.map { lyrics.lines[it].text.replace('\n', ' ').trim() }
                     val translated = requestChunk(texts, language) ?: return@withContext null
                     for ((n, index) in chunk.withIndex()) {
@@ -106,12 +107,63 @@ object LyricsTranslator {
 
     // ---- Internet --------------------------------------------------------------------------
 
-    /** All lines in one request; if the answer does not line up with the lines, one by one. */
-    private fun requestChunk(texts: List<String>, language: String): List<String>? {
-        val all = request(texts.joinToString("\n"), language) ?: return null
-        val lines = all.split("\n")
-        if (lines.size == texts.size) return lines
-        return texts.map { request(it, language) ?: return null }
+    /** TEMPORARY TEST: AI only, no Google fallback. Null (-> failure toast) when AI fails. */
+    private fun requestChunk(texts: List<String>, language: String): List<String>? =
+        aiRequest(texts, language)
+
+    /** Meaning-based translation of all lines at once by an LLM; null when no key or any failure. */
+    private fun aiRequest(texts: List<String>, language: String): List<String>? {
+        val key = PreferenceUtil.lyricsTranslationApiKey
+        if (key.isBlank()) return null
+        val languageName = Locale.forLanguageTag(language)
+            .getDisplayLanguage(Locale.ENGLISH).ifBlank { language }
+        val system = "You translate song lyrics into $languageName. Translate the MEANING and " +
+            "feeling, never word by word. Idioms, slang and expressions must become the natural " +
+            "equivalent in $languageName, keeping the same tone and the same intensity of " +
+            "profanity. Use the whole song as context. Reply with ONLY a JSON array of exactly " +
+            "${texts.size} strings: one translation per input line, in the same order."
+        val body = JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system)))
+            )
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", JSONArray(texts).toString()))
+                    )
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject().put("responseMimeType", "application/json").put("temperature", 0.3)
+            )
+        val connection = URL(
+            "https://generativelanguage.googleapis.com/v1beta/models/$AI_MODEL:generateContent"
+        ).openConnection() as HttpURLConnection
+        return try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 8000
+            connection.readTimeout = 40000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            connection.setRequestProperty("x-goog-api-key", key)
+            connection.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (connection.responseCode != 200) return null
+            val answer = connection.inputStream.bufferedReader().use { it.readText() }
+            val text = JSONObject(answer).getJSONArray("candidates").getJSONObject(0)
+                .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+            val array = JSONArray(text)
+            // The number of lines must match, or the timing would drift
+            if (array.length() != texts.size) null else List(array.length()) { array.getString(it) }
+        } catch (e: Exception) {
+            Log.w(TAG, "AI translation failed", e)
+            null
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private fun request(text: String, language: String): String? {
