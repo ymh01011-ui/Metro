@@ -15,6 +15,8 @@ package code.name.monkey.retromusic.lyrics.download
 
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
@@ -26,6 +28,7 @@ import code.name.monkey.appthemehelper.util.ToolbarContentTintHelper
 import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.databinding.FragmentLyricsDownloadBinding
 import code.name.monkey.retromusic.extensions.accentColor
+import code.name.monkey.retromusic.extensions.materialDialog
 import code.name.monkey.retromusic.fragments.base.AbsMainActivityFragment
 import code.name.monkey.retromusic.glide.RetroGlideExtension
 import code.name.monkey.retromusic.glide.RetroGlideExtension.songCoverOptions
@@ -59,6 +62,9 @@ class LyricsDownloadFragment : AbsMainActivityFragment(R.layout.fragment_lyrics_
     private var loadJob: Job? = null
     private var downloadJob: Job? = null
 
+    /** Every source's answer for [song], kept so the list can be reopened without asking again. */
+    private var sourceOutcomes: List<SourceOutcome>? = null
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         enterTransition = Fade()
@@ -79,6 +85,7 @@ class LyricsDownloadFragment : AbsMainActivityFragment(R.layout.fragment_lyrics_
         binding.plus01.setOnClickListener { shiftBy(100L) }
         binding.plus05.setOnClickListener { shiftBy(500L) }
         binding.downloadButton.setOnClickListener { startDownload() }
+        binding.sourcesButton.setOnClickListener { openSources() }
         binding.lyricsEditor.doAfterTextChanged { if (!settingText) refreshMeta() }
 
         song = MusicPlayerRemote.currentSong
@@ -96,6 +103,7 @@ class LyricsDownloadFragment : AbsMainActivityFragment(R.layout.fragment_lyrics_
             .dontAnimate()
             .into(binding.cover)
         shiftTotalMs = 0L
+        sourceOutcomes = null
         binding.statusText.text = ""
         loadJob?.cancel()
         val requested = song
@@ -177,6 +185,7 @@ class LyricsDownloadFragment : AbsMainActivityFragment(R.layout.fragment_lyrics_
 
     private fun setBusy(busy: Boolean) {
         binding.downloadButton.isEnabled = !busy
+        binding.sourcesButton.isEnabled = !busy
         binding.progress.isVisible = busy
     }
 
@@ -185,12 +194,7 @@ class LyricsDownloadFragment : AbsMainActivityFragment(R.layout.fragment_lyrics_
         setBusy(true)
         val appContext = requireContext().applicationContext
         val requested = song
-        val query = LyricsQuery(
-            title = requested.title,
-            artist = requested.artistName,
-            album = requested.albumName,
-            durationMs = requested.duration
-        )
+        val query = lyricsQuery(requested)
         binding.statusText.text = getString(R.string.lyrics_trying, LyricsDownloader.sourceNames.first())
         downloadJob = viewLifecycleOwner.lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -210,15 +214,99 @@ class LyricsDownloadFragment : AbsMainActivityFragment(R.layout.fragment_lyrics_
                 binding.statusText.setText(R.string.lyrics_not_found)
                 return@launch
             }
-            setEditorText(result.lrc)
-            binding.editorScroll.scrollTo(0, 0)
-            shiftTotalMs = 0L
-            binding.statusText.text = getString(
-                if (result.wordSynced) R.string.lyrics_downloaded_words else R.string.lyrics_downloaded_lines,
-                result.source
-            )
-            saveNow()
+            applyResult(result)
         }
+    }
+
+    private fun applyResult(result: LyricsResult) {
+        setEditorText(result.lrc)
+        binding.editorScroll.scrollTo(0, 0)
+        shiftTotalMs = 0L
+        binding.statusText.text = getString(
+            if (result.wordSynced) R.string.lyrics_downloaded_words else R.string.lyrics_downloaded_lines,
+            result.source
+        )
+        saveNow()
+    }
+
+    private fun lyricsQuery(song: Song) = LyricsQuery(
+        title = song.title,
+        artist = song.artistName,
+        album = song.albumName,
+        durationMs = song.duration
+    )
+
+    // ---- Sources ------------------------------------------------------------------------------
+
+    /** Asks every source (once per song), then lets the user pick: Auto first, then each source. */
+    private fun openSources() {
+        if (downloadJob?.isActive == true) return
+        sourceOutcomes?.let {
+            showSources(it)
+            return
+        }
+        setBusy(true)
+        val appContext = requireContext().applicationContext
+        val requested = song
+        val query = lyricsQuery(requested)
+        binding.statusText.setText(R.string.lyrics_checking_sources)
+        downloadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val outcomes = withContext(Dispatchers.IO) {
+                LyricsDownloader.downloadAll(
+                    query,
+                    onProgress = { done, total ->
+                        _binding?.statusText?.post {
+                            _binding?.statusText?.text =
+                                appContext.getString(R.string.lyrics_checking_sources_progress, done, total)
+                        }
+                    },
+                    cancelled = { !isActive }
+                )
+            }
+            if (_binding == null || requested.id != song.id) return@launch
+            setBusy(false)
+            binding.statusText.text = ""
+            sourceOutcomes = outcomes
+            showSources(outcomes)
+        }
+    }
+
+    private fun showSources(outcomes: List<SourceOutcome>) {
+        val auto = outcomes.firstNotNullOfOrNull { it.result }
+        if (auto == null) {
+            binding.statusText.setText(R.string.lyrics_not_found)
+            return
+        }
+        val labels = ArrayList<String>(outcomes.size + 1)
+        val results = ArrayList<LyricsResult?>(outcomes.size + 1)
+        labels.add(getString(R.string.lyrics_source_auto, auto.source))
+        results.add(auto)
+        for (outcome in outcomes) {
+            val result = outcome.result
+            labels.add(
+                when {
+                    result == null -> getString(R.string.lyrics_source_none, outcome.source)
+                    result.wordSynced -> getString(R.string.lyrics_source_words, outcome.source)
+                    else -> getString(R.string.lyrics_source_lines, outcome.source)
+                }
+            )
+            results.add(result)
+        }
+        // A source with nothing for this song stays in the list, greyed out and not clickable
+        val adapter = object : ArrayAdapter<String>(
+            requireContext(), android.R.layout.simple_list_item_1, labels
+        ) {
+            override fun isEnabled(position: Int) = results[position] != null
+
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                super.getView(position, convertView, parent).also {
+                    it.alpha = if (results[position] != null) 1f else 0.4f
+                }
+        }
+        materialDialog(R.string.lyrics_choose_source)
+            .setAdapter(adapter) { _, which -> results[which]?.let { applyResult(it) } }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     // ---- Lifecycle ----------------------------------------------------------------------------
