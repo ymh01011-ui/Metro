@@ -132,6 +132,13 @@ class LyricsTranslationController(
             }
             shownLanguage = LyricsTranslator.targetLanguage()
             show(LyricsTranslator.apply(lyrics, translated))
+            if (LyricsTranslator.usedFallback) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.lyrics_translation_fallback) + LyricsTranslator.lastError,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
