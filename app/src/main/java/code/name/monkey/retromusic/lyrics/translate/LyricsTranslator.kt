@@ -1,0 +1,167 @@
+/*
+ * Copyright (c) 2026 Metro contributors.
+ *
+ * Licensed under the GNU General Public License v3
+ *
+ * This is free software: you can redistribute it and/or modify it under
+ * the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+ *
+ * This software is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ */
+package code.name.monkey.retromusic.lyrics.translate
+
+import android.content.Context
+import android.util.Log
+import code.name.monkey.retromusic.lyrics.word.WordLyrics
+import code.name.monkey.retromusic.model.Song
+import code.name.monkey.retromusic.util.PreferenceUtil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+
+/**
+ * Translates the lines of a song's lyrics into the chosen language (the device language unless
+ * the setting says otherwise). A finished translation is saved on the device, so it shows again
+ * without internet.
+ */
+object LyricsTranslator {
+
+    private const val TAG = "LyricsTranslator"
+    private const val CHUNK = 25
+    private const val SETTING_DEVICE = "auto"
+
+    /** The language code lines are translated into right now. */
+    fun targetLanguage(): String {
+        val chosen = PreferenceUtil.lyricsTranslationLanguage
+        if (chosen.isNotBlank() && chosen != SETTING_DEVICE) return chosen
+        val locale = Locale.getDefault()
+        return when (locale.language) {
+            "zh" -> if (locale.country == "TW" || locale.country == "HK") "zh-TW" else "zh-CN"
+            "iw" -> "he"
+            else -> locale.language.ifBlank { "en" }
+        }
+    }
+
+    /** Puts [translations] (one per line, null for none) under the lines, or removes them all. */
+    fun apply(lyrics: WordLyrics, translations: List<String?>?): WordLyrics =
+        WordLyrics(
+            lyrics.lines.mapIndexed { index, line ->
+                line.copy(translation = translations?.getOrNull(index)?.takeIf { it.isNotBlank() })
+            }
+        )
+
+    /** The saved translation of [lyrics] in the current language, or null when there is none yet. */
+    fun cached(context: Context, song: Song, lyrics: WordLyrics): List<String?>? {
+        return try {
+            val file = cacheFile(context, song)
+            if (!file.isFile) return null
+            val json = JSONObject(file.readText())
+            if (json.optString("hash") != hashOf(lyrics)) return null
+            val array = json.getJSONArray("lines")
+            if (array.length() != lyrics.lines.size) return null
+            List(array.length()) { array.optString(it, "").ifBlank { null } }
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot read the saved translation", e)
+            null
+        }
+    }
+
+    /**
+     * Returns the translation of every line (saved one first, then from the internet), or null
+     * when it could not be got.
+     */
+    suspend fun translate(context: Context, song: Song, lyrics: WordLyrics): List<String?>? =
+        withContext(Dispatchers.IO) {
+            cached(context, song, lyrics)?.let { return@withContext it }
+            val language = targetLanguage()
+            val result = arrayOfNulls<String>(lyrics.lines.size)
+            // Only lines with letters are worth translating (not "♪" or "...")
+            val indexes = lyrics.lines.indices.filter { i -> lyrics.lines[i].text.any { it.isLetter() } }
+            try {
+                for (chunk in indexes.chunked(CHUNK)) {
+                    val texts = chunk.map { lyrics.lines[it].text.replace('\n', ' ').trim() }
+                    val translated = requestChunk(texts, language) ?: return@withContext null
+                    for ((n, index) in chunk.withIndex()) {
+                        val line = translated[n].trim()
+                        // The same text back means the line is already in this language
+                        if (!line.equals(texts[n], ignoreCase = true)) result[index] = line
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Translation failed", e)
+                return@withContext null
+            }
+            save(context, song, lyrics, result.toList())
+            result.toList()
+        }
+
+    // ---- Internet --------------------------------------------------------------------------
+
+    /** All lines in one request; if the answer does not line up with the lines, one by one. */
+    private fun requestChunk(texts: List<String>, language: String): List<String>? {
+        val all = request(texts.joinToString("\n"), language) ?: return null
+        val lines = all.split("\n")
+        if (lines.size == texts.size) return lines
+        return texts.map { request(it, language) ?: return null }
+    }
+
+    private fun request(text: String, language: String): String? {
+        val body = "client=gtx&sl=auto&dt=t&tl=" + URLEncoder.encode(language, "UTF-8") +
+            "&q=" + URLEncoder.encode(text, "UTF-8")
+        val connection = URL("https://translate.googleapis.com/translate_a/single")
+            .openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 8000
+            connection.readTimeout = 15000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+            connection.setRequestProperty("User-Agent", "Mozilla/5.0")
+            connection.outputStream.use { it.write(body.toByteArray()) }
+            if (connection.responseCode != 200) return null
+            val answer = connection.inputStream.bufferedReader().use { it.readText() }
+            val segments = JSONArray(answer).getJSONArray(0)
+            val out = StringBuilder()
+            for (i in 0 until segments.length()) {
+                val segment = segments.optJSONArray(i) ?: continue
+                if (!segment.isNull(0)) out.append(segment.getString(0))
+            }
+            return out.toString().trimEnd('\n')
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    // ---- Saved translations --------------------------------------------------------------------
+
+    private fun hashOf(lyrics: WordLyrics): String =
+        lyrics.lines.joinToString("\n") { it.text }.hashCode().toString()
+
+    private fun cacheFile(context: Context, song: Song): File {
+        val key = "${song.title}|${song.artistName}".hashCode()
+        val language = targetLanguage().replace(Regex("[^A-Za-z0-9-]"), "_")
+        return File(File(context.filesDir, "lyrics_translations"), "${key}_$language.json")
+    }
+
+    private fun save(context: Context, song: Song, lyrics: WordLyrics, lines: List<String?>) {
+        try {
+            val file = cacheFile(context, song)
+            file.parentFile?.mkdirs()
+            val array = JSONArray()
+            lines.forEach { array.put(it ?: "") }
+            val json = JSONObject().put("hash", hashOf(lyrics)).put("lines", array)
+            file.writeText(json.toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot save the translation", e)
+        }
+    }
+}
