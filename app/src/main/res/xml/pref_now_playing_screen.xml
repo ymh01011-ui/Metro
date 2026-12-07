@@ -38,6 +38,12 @@
         android:summary="%s"
         android:title="@string/pref_title_lyrics_translation_language" />
 
+    <EditTextPreference
+        android:key="lyrics_translation_api_key"
+        android:layout="@layout/list_item_view"
+        android:summary="Gemini API key"
+        android:title="AI translation API key" />
+
     <code.name.monkey.appthemehelper.common.prefs.supportv7.ATESwitchPreference
         android:defaultValue="false"
         android:key="screen_on_lyrics"
