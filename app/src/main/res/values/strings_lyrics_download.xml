@@ -13,6 +13,10 @@
     <string name="lyrics_offset_status">Shifted %1$s s</string>
     <string name="lyrics_nothing_to_shift">There are no time stamps to shift</string>
     <string name="lyrics_save_failed">Could not save the lyrics</string>
+    <string name="lyrics_saved_to_song">Lyrics saved inside the song</string>
+    <string name="lyrics_discard_title">Discard changes?</string>
+    <string name="lyrics_discard_message">The lyrics were not saved yet.</string>
+    <string name="lyrics_discard">Discard</string>
     <string name="lyrics_trying">Trying %1$s…</string>
     <string name="lyrics_not_found">No synced lyrics found for this song</string>
     <string name="lyrics_downloaded_words">Downloaded from %1$s (word by word)</string>
@@ -20,7 +24,6 @@
     <string name="lyrics_choose_source">Lyrics sources</string>
     <string name="lyrics_checking_sources">Checking all sources…</string>
     <string name="lyrics_checking_sources_progress">Checking sources… %1$d/%2$d</string>
-    <string name="lyrics_source_auto">Auto (%1$s)</string>
     <string name="lyrics_source_words">%1$s · word by word</string>
     <string name="lyrics_source_lines">%1$s · line by line</string>
     <string name="lyrics_source_none">%1$s · not found</string>
