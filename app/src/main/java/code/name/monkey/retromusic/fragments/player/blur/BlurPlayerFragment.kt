@@ -62,6 +62,7 @@ import code.name.monkey.retromusic.glide.RetroGlideExtension.simpleSongCoverOpti
 import code.name.monkey.retromusic.glide.crossfadeListener
 import code.name.monkey.retromusic.helper.MusicPlayerRemote
 import code.name.monkey.retromusic.lyrics.download.LyricsRevision
+import code.name.monkey.retromusic.lyrics.translate.LyricsTranslationController
 import code.name.monkey.retromusic.lyrics.word.AppleLyricsView
 import code.name.monkey.retromusic.lyrics.word.WordLyricsLoader
 import code.name.monkey.retromusic.model.Song
@@ -173,6 +174,15 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentBlurBinding.bind(view)
+        // The translate button of the lyrics (portrait only, like the inline lyrics)
+        val translateLyricsView = _binding?.lyricsView
+        val translateButton = _binding?.translateButton
+        if (translateLyricsView != null && translateButton != null) {
+            translation = LyricsTranslationController(
+                requireContext(), translateLyricsView, translateButton, viewLifecycleOwner.lifecycleScope
+            )
+            translation?.panelVisible = false
+        }
         setUpSubFragments()
         setUpPlayerToolbar()
         setUpCircleButtons()
@@ -342,6 +352,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         val d = resources.displayMetrics.density
         val duration = if (animate) 350L else 0L
         panel = which
+        translation?.panelVisible = which == Panel.LYRICS
         val shown: View = if (which == Panel.QUEUE) list else lyrics
         val hidden: View = if (which == Panel.QUEUE) lyrics else list
 
@@ -365,6 +376,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     }
 
     private fun hidePanelContent(duration: Long) {
+        translation?.panelVisible = false
         listOfNotNull<View>(_binding?.queueRecyclerView, _binding?.lyricsView).forEach { v ->
             v.animate().cancel()
             v.animate().setStartDelay(0).alpha(0f).setDuration(duration * 2 / 3)
@@ -375,6 +387,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
 
     // ---- Lyrics ---------------------------------------------------------------------------
     private var lyricsConfigured = false
+    private var translation: LyricsTranslationController? = null
     private var lyricsLoadJob: Job? = null
     private var lyricsLoadedSongId = -1L // song whose lyrics are on the view
     private var lyricsRevisionSeen = LyricsRevision.value
@@ -408,12 +421,15 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         // The previous song's lines must not stay on screen while the new file is read
         v.emptyLabel = ""
         v.setLyrics(null)
+        translation?.clear()
         lyricsLoadingSongId = song.id
         lyricsLoadJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val synced = WordLyricsLoader.load(song)
                 _binding?.lyricsView?.let {
-                    it.setLyrics(synced)
+                    val controller = translation
+                    if (synced != null && controller != null) controller.onLyrics(song, synced)
+                    else it.setLyrics(synced)
                     it.emptyLabel = if (synced == null) getString(R.string.no_lyrics_found) else ""
                     it.prebuild() // lay the lines out now, not during the panel's animation
                 }
@@ -995,6 +1011,8 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     }
 
     override fun onDestroyView() {
+        translation?.clear()
+        translation = null
         lyricsLoadJob?.cancel()
         lyricsLoadJob = null
         lyricsConfigured = false
