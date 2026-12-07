@@ -29,6 +29,15 @@
         android:layout="@layout/list_item_view"
         android:title="@string/pref_title_lyrics_type" />
 
+    <code.name.monkey.appthemehelper.common.prefs.supportv7.ATEListPreference
+        android:defaultValue="auto"
+        android:entries="@array/pref_lyrics_translation_entries"
+        android:entryValues="@array/pref_lyrics_translation_values"
+        android:key="lyrics_translation_language"
+        android:layout="@layout/list_item_view"
+        android:summary="%s"
+        android:title="@string/pref_title_lyrics_translation_language" />
+
     <code.name.monkey.appthemehelper.common.prefs.supportv7.ATESwitchPreference
         android:defaultValue="false"
         android:key="screen_on_lyrics"
