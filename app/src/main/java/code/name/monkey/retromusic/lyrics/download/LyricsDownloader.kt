@@ -62,12 +62,12 @@ internal interface LyricsSource {
 object LyricsDownloader {
 
     private val sources: List<LyricsSource> = listOf(
+        BetterLyricsSource,
+        PaxsenixSource,
         UnisonSource,
         LrcRedSource,
         LosslessSource,
         BiniSource,
-        BetterLyricsSource,
-        PaxsenixSource,
         LyricsPlusSource,
         LrcLibSource,
         KuGouSource
