@@ -14,7 +14,6 @@
 package code.name.monkey.retromusic.lyrics.translate
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
 import code.name.monkey.retromusic.lyrics.word.WordLyrics
 import code.name.monkey.retromusic.model.Song
@@ -43,8 +42,11 @@ object LyricsTranslator {
     @Volatile
     var lastError: String = ""
 
+    private const val GL = "https://generativelanguage.googleapis.com/v1beta/models/"
     private val AI_ENDPOINTS = listOf(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
+        GL + "gemini-flash-latest:generateContent",
+        GL + "gemini-2.5-flash:generateContent",
+        GL + "gemini-2.5-flash-lite:generateContent",
         "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent"
     )
 
@@ -164,40 +166,48 @@ object LyricsTranslator {
                 val array = JSONArray(text)
                 // The number of lines must match, or the timing would drift
                 if (array.length() == texts.size) return List(array.length()) { array.getString(it) }
-                lastError += " | lines ${array.length()}/${texts.size}"
+                lastError += "\nlines ${array.length()}/${texts.size}"
             } catch (e: Exception) {
-                lastError += " | bad answer: ${e.message}"
+                lastError += "\nbad answer: ${e.message?.take(60)}"
             }
         }
         return null
     }
 
-    /** POSTs [json]; returns the answer text, or null with the reason added to [lastError]. */
+    /** POSTs [json] (retrying once when overloaded); null with the reason added to [lastError]. */
     private fun post(endpoint: String, key: String, json: String): String? {
-        val connection = URL(endpoint).openConnection() as HttpURLConnection
-        return try {
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 8000
-            connection.readTimeout = 40000
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            connection.setRequestProperty("x-goog-api-key", key)
-            connection.outputStream.use { it.write(json.toByteArray()) }
-            val code = connection.responseCode
-            if (code == 200) {
-                connection.inputStream.bufferedReader().use { it.readText() }
-            } else {
+        val model = endpoint.substringAfter("models/").substringBefore(":")
+        repeat(2) { attempt ->
+            val connection = URL(endpoint).openConnection() as HttpURLConnection
+            var retry = false
+            try {
+                connection.requestMethod = "POST"
+                connection.connectTimeout = 8000
+                connection.readTimeout = 40000
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                connection.setRequestProperty("x-goog-api-key", key)
+                connection.outputStream.use { it.write(json.toByteArray()) }
+                val code = connection.responseCode
+                if (code == 200) return connection.inputStream.bufferedReader().use { it.readText() }
                 val err = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                lastError += " | ${Uri.parse(endpoint).host} HTTP $code: ${err.take(160)}"
-                null
+                val message = try {
+                    JSONObject(err).getJSONObject("error").getString("message")
+                } catch (e: Exception) {
+                    err
+                }
+                lastError += "\n$model $code: ${message.take(90)}"
+                retry = (code == 503 || code == 429) && attempt == 0
+            } catch (e: Exception) {
+                Log.w(TAG, "AI request failed", e)
+                lastError += "\n$model ${e.javaClass.simpleName}"
+            } finally {
+                connection.disconnect()
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "AI request failed", e)
-            lastError += " | ${e.javaClass.simpleName}: ${e.message}"
-            null
-        } finally {
-            connection.disconnect()
+            if (!retry) return null
+            Thread.sleep(1500)
         }
+        return null
     }
 
     private fun request(text: String, language: String): String? {
