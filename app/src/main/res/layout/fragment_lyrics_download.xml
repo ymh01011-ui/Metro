@@ -243,20 +243,47 @@
         android:indeterminate="true"
         android:visibility="invisible" />
 
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/downloadButton"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="64dp"
+        android:layout_height="wrap_content"
         android:layout_marginStart="16dp"
         android:layout_marginTop="8dp"
         android:layout_marginEnd="16dp"
         android:layout_marginBottom="12dp"
-        android:text="@string/download_lyrics"
-        android:textSize="17sp"
-        app:cornerRadius="32dp"
-        app:icon="@drawable/ic_cloud_download"
-        app:iconGravity="textStart"
-        app:iconPadding="10dp" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/downloadButton"
+            android:layout_width="0dp"
+            android:layout_height="64dp"
+            android:layout_weight="1"
+            android:text="@string/download_lyrics"
+            android:textSize="17sp"
+            app:cornerRadius="32dp"
+            app:icon="@drawable/ic_cloud_download"
+            app:iconGravity="textStart"
+            app:iconPadding="10dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/sourcesButton"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:layout_marginStart="8dp"
+            android:contentDescription="@string/lyrics_choose_source"
+            android:insetLeft="0dp"
+            android:insetTop="0dp"
+            android:insetRight="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            app:cornerRadius="32dp"
+            app:icon="@drawable/ic_queue_music"
+            app:iconGravity="textStart"
+            app:iconPadding="0dp" />
+    </LinearLayout>
 
     <!-- Room for the mini player, which floats over the bottom of the screen.
          (paddingBottom does not work here: fitsSystemWindows replaces it.) -->
