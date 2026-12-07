@@ -660,6 +660,15 @@ object PreferenceUtil {
         get() = sharedPreferences.getBoolean(SHOW_LYRICS, false)
         set(value) = sharedPreferences.edit { putBoolean(SHOW_LYRICS, value) }
 
+    /** Whether the translate button of the lyrics is switched on. */
+    var showLyricsTranslation: Boolean
+        get() = sharedPreferences.getBoolean(SHOW_LYRICS_TRANSLATION, false)
+        set(value) = sharedPreferences.edit { putBoolean(SHOW_LYRICS_TRANSLATION, value) }
+
+    /** "auto" follows the device language. */
+    val lyricsTranslationLanguage: String
+        get() = sharedPreferences.getString(LYRICS_TRANSLATION_LANGUAGE, "auto") ?: "auto"
+
     val rememberLastTab: Boolean
         get() = sharedPreferences.getBoolean(REMEMBER_LAST_TAB, true)
 
