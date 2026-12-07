@@ -669,6 +669,9 @@ object PreferenceUtil {
     val lyricsTranslationLanguage: String
         get() = sharedPreferences.getString(LYRICS_TRANSLATION_LANGUAGE, "auto") ?: "auto"
 
+    val lyricsTranslationApiKey: String
+        get() = sharedPreferences.getString(LYRICS_TRANSLATION_API_KEY, "")?.trim() ?: ""
+
     val rememberLastTab: Boolean
         get() = sharedPreferences.getBoolean(REMEMBER_LAST_TAB, true)
 
