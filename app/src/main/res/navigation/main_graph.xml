@@ -160,7 +160,4 @@
         android:id="@+id/lyrics_fragment"
         android:name="code.name.monkey.retromusic.fragments.lyrics.LyricsFragment" />
 
-    <fragment
-        android:id="@+id/lyrics_download_fragment"
-        android:name="code.name.monkey.retromusic.lyrics.download.LyricsDownloadFragment" />
 </navigation>
