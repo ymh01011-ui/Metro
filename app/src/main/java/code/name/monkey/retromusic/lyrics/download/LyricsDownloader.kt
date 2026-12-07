@@ -42,6 +42,9 @@ data class LyricsQuery(
 /** [lrc] is always LRC text: word-timed (Enhanced LRC) when the source had word timing. */
 data class LyricsResult(val source: String, val lrc: String, val wordSynced: Boolean)
 
+/** What one source gave back: [result] is null when it had nothing usable for the song. */
+data class SourceOutcome(val source: String, val result: LyricsResult?)
+
 internal interface LyricsSource {
     val name: String
 
@@ -72,17 +75,19 @@ object LyricsDownloader {
 
     val sourceNames: List<String> get() = sources.map { it.name }
 
+    private fun normalized(query: LyricsQuery): LyricsQuery = query.copy(
+        title = query.title.forLyricsSearch(),
+        artist = query.artist.artistForLyricsSearch(),
+        album = query.album?.takeIf { it.isNotBlank() && it != "<unknown>" }
+    )
+
     /** Blocking: call it off the main thread. [onStatus] gets the name of the source being asked. */
     fun download(
         query: LyricsQuery,
         onStatus: (String) -> Unit = {},
         cancelled: () -> Boolean = { false }
     ): LyricsResult? {
-        val q = query.copy(
-            title = query.title.forLyricsSearch(),
-            artist = query.artist.artistForLyricsSearch(),
-            album = query.album?.takeIf { it.isNotBlank() && it != "<unknown>" }
-        )
+        val q = normalized(query)
         for (source in sources) {
             if (cancelled()) return null
             onStatus(source.name)
@@ -94,6 +99,45 @@ object LyricsDownloader {
             accept(source.name, raw)?.let { return it }
         }
         return null
+    }
+
+    /**
+     * Asks every source at the same time and returns one outcome per source, in the order of
+     * [sources]. Blocking: call it off the main thread. [onProgress] gets (answered, total).
+     */
+    fun downloadAll(
+        query: LyricsQuery,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false }
+    ): List<SourceOutcome> {
+        val q = normalized(query)
+        val pool = Executors.newFixedThreadPool(sources.size)
+        try {
+            val futures = sources.map { source ->
+                pool.submit(Callable<LyricsResult?> {
+                    try {
+                        source.fetch(q)?.let { accept(source.name, it) }
+                    } catch (e: Exception) {
+                        null
+                    }
+                })
+            }
+            val outcomes = ArrayList<SourceOutcome>(sources.size)
+            for ((index, future) in futures.withIndex()) {
+                if (cancelled()) break
+                val result = try {
+                    future.get(30, TimeUnit.SECONDS)
+                } catch (e: Exception) {
+                    future.cancel(true)
+                    null
+                }
+                outcomes.add(SourceOutcome(sources[index].name, result))
+                onProgress(index + 1, sources.size)
+            }
+            return outcomes
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     internal fun accept(name: String, raw: String): LyricsResult? {
