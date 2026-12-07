@@ -40,6 +40,7 @@ import code.name.monkey.retromusic.extensions.openUrl
 import code.name.monkey.retromusic.extensions.uri
 import code.name.monkey.retromusic.fragments.base.AbsMainActivityFragment
 import code.name.monkey.retromusic.helper.MusicPlayerRemote
+import code.name.monkey.retromusic.lyrics.translate.LyricsTranslationController
 import code.name.monkey.retromusic.lyrics.word.WordLyricsLoader
 import code.name.monkey.retromusic.model.AudioTagInfo
 import code.name.monkey.retromusic.model.Song
@@ -83,6 +84,7 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics) {
         }
 
     private var loadJob: Job? = null
+    private var translation: LyricsTranslationController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,6 +114,9 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics) {
         _binding = FragmentLyricsBinding.bind(view)
         updateTitleSong()
         setupLyricsView()
+        translation = LyricsTranslationController(
+            requireContext(), binding.lyricsView, binding.translateButton, viewLifecycleOwner.lifecycleScope
+        )
         loadLyrics()
 
         setupWakelock()
@@ -316,10 +321,13 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics) {
         loadJob?.cancel()
         // The previous song's lines must not stay on screen while the new file is read
         binding.lyricsView.setLyrics(null)
+        translation?.clear()
         val requested = song
         loadJob = viewLifecycleOwner.lifecycleScope.launch {
             val synced = WordLyricsLoader.load(requested)
-            binding.lyricsView.setLyrics(synced)
+            val controller = translation
+            if (synced != null && controller != null) controller.onLyrics(requested, synced)
+            else binding.lyricsView.setLyrics(synced)
             binding.lyricsView.isVisible = synced != null
             if (synced == null) {
                 loadNormalLyrics()
@@ -336,6 +344,7 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics) {
         super.onDestroyView()
         if (MusicPlayerRemote.playingQueue.isNotEmpty())
             mainActivity.expandPanel()
+        translation = null
         _binding = null
     }
 
