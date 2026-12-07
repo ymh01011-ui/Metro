@@ -17,4 +17,11 @@
     <string name="lyrics_not_found">No synced lyrics found for this song</string>
     <string name="lyrics_downloaded_words">Downloaded from %1$s (word by word)</string>
     <string name="lyrics_downloaded_lines">Downloaded from %1$s (line by line)</string>
+    <string name="lyrics_choose_source">Lyrics sources</string>
+    <string name="lyrics_checking_sources">Checking all sources…</string>
+    <string name="lyrics_checking_sources_progress">Checking sources… %1$d/%2$d</string>
+    <string name="lyrics_source_auto">Auto (%1$s)</string>
+    <string name="lyrics_source_words">%1$s · word by word</string>
+    <string name="lyrics_source_lines">%1$s · line by line</string>
+    <string name="lyrics_source_none">%1$s · not found</string>
 </resources>
