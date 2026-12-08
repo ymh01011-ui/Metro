@@ -15,21 +15,19 @@ package code.name.monkey.retromusic.lyrics.translate
 
 import android.content.Context
 import android.view.View
-import android.widget.PopupMenu
 import android.widget.Toast
 import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.lyrics.word.AppleLyricsView
 import code.name.monkey.retromusic.lyrics.word.WordLyrics
 import code.name.monkey.retromusic.model.Song
-import code.name.monkey.retromusic.util.PreferenceUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * The translate button of the lyrics view, as in Apple Music: the lyrics show as they are until
- * the button is pressed and "Show translation" is chosen; then each line gets its translation
- * under it. The choice is remembered.
+ * The translate button of the lyrics view, as in Apple Music. Every song starts with the
+ * translation off (the button is faded). One tap on the button turns the translation on (full
+ * button) and each line gets its translation under it; another tap turns it off again.
  */
 class LyricsTranslationController(
     private val context: Context,
@@ -43,6 +41,10 @@ class LyricsTranslationController(
     private var job: Job? = null
     private var shownLanguage = ""
 
+    /** Whether the translation is on for the current song. Never kept for the next song. */
+    private var enabled = false
+    private var stateSongId = -1L
+
     /** Whether the lyrics are on screen; the button is only there then. */
     var panelVisible = true
         set(value) {
@@ -52,19 +54,24 @@ class LyricsTranslationController(
         }
 
     init {
-        button.setOnClickListener { showMenu() }
+        button.setOnClickListener { toggle() }
         updateButton()
     }
 
     /** The lyrics of [song] were loaded ([lyrics] is null when it has none). */
     fun onLyrics(song: Song, lyrics: WordLyrics?) {
         job?.cancel()
+        // A new song always starts with the translation off
+        if (song.id != stateSongId) {
+            stateSongId = song.id
+            enabled = false
+        }
         this.song = song
         base = lyrics
         shownLanguage = ""
         updateButton()
         // The lines appear at once; translations join them when ready
-        if (lyrics != null && PreferenceUtil.showLyricsTranslation) show(LyricsTranslator.apply(lyrics, null))
+        if (lyrics != null) show(LyricsTranslator.apply(lyrics, null))
         render()
     }
 
@@ -78,35 +85,27 @@ class LyricsTranslationController(
 
     /** Re-reads the language setting (it may have changed while the lyrics were on screen). */
     fun refresh() {
-        if (base != null && PreferenceUtil.showLyricsTranslation &&
-            shownLanguage != LyricsTranslator.targetLanguage()
-        ) render()
+        if (base != null && enabled && shownLanguage != LyricsTranslator.targetLanguage()) render()
     }
 
     private fun updateButton() {
         button.visibility = if (panelVisible && base != null) View.VISIBLE else View.GONE
-        button.alpha = if (PreferenceUtil.showLyricsTranslation) 1f else 0.7f
+        // Faded while the translation is off, normal while it is on
+        button.alpha = if (enabled) 1f else 0.5f
     }
 
-    private fun showMenu() {
-        val menu = PopupMenu(context, button)
-        val item = menu.menu.add(0, 1, 0, R.string.lyrics_show_translation)
-        item.isCheckable = true
-        item.isChecked = PreferenceUtil.showLyricsTranslation
-        menu.setOnMenuItemClickListener {
-            PreferenceUtil.showLyricsTranslation = !PreferenceUtil.showLyricsTranslation
-            updateButton()
-            render()
-            true
-        }
-        menu.show()
+    private fun toggle() {
+        enabled = !enabled
+        updateButton()
+        render()
     }
 
     private fun render() {
         val lyrics = base ?: return
         val song = song ?: return
         job?.cancel()
-        if (!PreferenceUtil.showLyricsTranslation) {
+        if (!enabled) {
+            shownLanguage = ""
             show(LyricsTranslator.apply(lyrics, null))
             return
         }
@@ -117,11 +116,12 @@ class LyricsTranslationController(
             return
         }
         // Not translated yet: the lines stay as they are until the translation arrives
-        button.alpha = 0.4f
         job = scope.launch {
             val translated = LyricsTranslator.translate(context, song, lyrics)
-            updateButton()
             if (translated == null) {
+                // Off again, so one tap tries once more
+                enabled = false
+                updateButton()
                 val reason = LyricsTranslator.lastError
                 if (reason.isNotBlank()) {
                     Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
@@ -130,6 +130,7 @@ class LyricsTranslationController(
                 }
                 return@launch
             }
+            updateButton()
             shownLanguage = LyricsTranslator.targetLanguage()
             show(LyricsTranslator.apply(lyrics, translated))
         }
