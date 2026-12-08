@@ -38,6 +38,7 @@ object LyricsTranslator {
     private const val TAG = "LyricsTranslator"
     private const val CHUNK = 25
     private const val SETTING_DEVICE = "auto"
+    private const val PROMPT_VERSION = "v4"
     /** The last reason a translation failed, shown to the person so it can be fixed. */
     @Volatile
     var lastError: String = ""
@@ -116,35 +117,70 @@ object LyricsTranslator {
         withContext(Dispatchers.IO) {
             cached(context, song, lyrics)?.let { return@withContext it }
             val language = targetLanguage()
-            val result = arrayOfNulls<String>(lyrics.lines.size)
-            // Only lines with letters are worth translating (not "♪" or "...")
-            val indexes = lyrics.lines.indices.filter { i -> lyrics.lines[i].text.any { it.isLetter() } }
+            // Every piece worth translating: a lyric line, or the background vocals of a line.
+            // Only text with letters is sent (not "♪" or "...").
+            val items = ArrayList<Item>()
+            for ((index, line) in lyrics.lines.withIndex()) {
+                if (line.text.any { it.isLetter() }) {
+                    items.add(Item(index, false, line.text.replace('\n', ' ').trim()))
+                }
+                val backgroundText = line.background?.text?.let { bracketless(it) }.orEmpty()
+                if (backgroundText.any { it.isLetter() }) {
+                    // Sent in brackets so the model knows these are background vocals
+                    items.add(Item(index, true, "($backgroundText)"))
+                }
+            }
+            val main = arrayOfNulls<String>(lyrics.lines.size)
+            val background = arrayOfNulls<String>(lyrics.lines.size)
             try {
-                for (chunk in indexes.chunked(if (PreferenceUtil.lyricsTranslationApiKey.isNotBlank()) 150 else CHUNK)) {
-                    val texts = chunk.map { lyrics.lines[it].text.replace('\n', ' ').trim() }
-                    val translated = requestChunk(texts, language) ?: return@withContext null
-                    for ((n, index) in chunk.withIndex()) {
+                for (chunk in items.chunked(if (PreferenceUtil.lyricsTranslationApiKey.isNotBlank()) 150 else CHUNK)) {
+                    val texts = chunk.map { it.text }
+                    val translated = requestChunk(song, texts, language) ?: return@withContext null
+                    for ((n, item) in chunk.withIndex()) {
                         val line = translated[n].trim()
                         // The same text back means the line is already in this language
-                        if (!line.equals(texts[n], ignoreCase = true)) result[index] = line
+                        if (line.isBlank() || line.equals(texts[n], ignoreCase = true)) continue
+                        if (item.background) {
+                            bracketless(line).takeIf { it.isNotBlank() }?.let { background[item.line] = "($it)" }
+                        } else {
+                            main[item.line] = line
+                        }
                     }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Translation failed", e)
                 return@withContext null
             }
-            save(context, song, lyrics, result.toList())
-            result.toList()
+            // The background translation goes on its own line under the main one
+            val result = List(lyrics.lines.size) { index ->
+                listOfNotNull(main[index], background[index]).joinToString("\n").ifBlank { null }
+            }
+            save(context, song, lyrics, result)
+            result
         }
+
+    /** One piece to translate: the main text of line [line], or its background vocals. */
+    private class Item(val line: Int, val background: Boolean, val text: String)
+
+    /** [text] without the brackets that wrap background vocals. */
+    private fun bracketless(text: String): String {
+        var out = text.replace('\n', ' ').trim()
+        while (out.length >= 2 &&
+            ((out.first() == '(' && out.last() == ')') || (out.first() == '[' && out.last() == ']'))
+        ) {
+            out = out.substring(1, out.length - 1).trim()
+        }
+        return out.removePrefix("(").removeSuffix(")").trim()
+    }
 
     // ---- Internet --------------------------------------------------------------------------
 
     /** TEMPORARY TEST: AI only, no Google fallback. Null (-> failure toast) when AI fails. */
-    private fun requestChunk(texts: List<String>, language: String): List<String>? =
-        aiRequest(texts, language)
+    private fun requestChunk(song: Song, texts: List<String>, language: String): List<String>? =
+        aiRequest(song, texts, language)
 
     /** Meaning-based translation of all lines at once by an LLM; null when no key or any failure. */
-    private fun aiRequest(texts: List<String>, language: String): List<String>? {
+    private fun aiRequest(song: Song, texts: List<String>, language: String): List<String>? {
         lastError = ""
         val key = PreferenceUtil.lyricsTranslationApiKey
         if (key.isBlank()) {
@@ -155,18 +191,37 @@ object LyricsTranslator {
             .getDisplayLanguage(Locale.ENGLISH).ifBlank { language }
         // Arabic must be simple Modern Standard Arabic, never a dialect
         val style = if (language.startsWith("ar")) {
-            " Write in simple, clear Modern Standard Arabic (Fusha Mubassata): easy everyday " +
+            "\n- Write in simple, clear Modern Standard Arabic (Fusha Mubassata): easy everyday " +
                 "words and short natural sentences that any Arabic speaker understands. Never use " +
                 "any dialect (Egyptian, Gulf, Levantine, Maghrebi) and avoid heavy classical or " +
                 "literary vocabulary."
         } else {
             ""
         }
-        val system = "You translate song lyrics into $languageName. Translate the MEANING and " +
-            "feeling, never word by word. Idioms, slang and expressions must become the natural " +
-            "equivalent in $languageName, keeping the same tone and the same intensity of " +
-            "profanity. Use the whole song as context.$style Reply with ONLY a JSON array of " +
-            "exactly ${texts.size} strings: one translation per input line, in the same order."
+        val system = "You are a careful translator of song lyrics into $languageName. The song " +
+            "is \"${song.title}\" by ${song.artistName}. The input is the whole song, one " +
+            "lyric line per array item.\n" +
+            "Goal: a faithful, balanced translation. It must say exactly what the original " +
+            "says, and read naturally in $languageName.\n" +
+            "- Keep the exact meaning of every line: who speaks to whom (I, you, he, she, we, " +
+            "they), the tense, negations, questions, numbers, names and concrete facts. Never " +
+            "add, drop, soften, intensify or invent anything, and never explain or interpret " +
+            "the song.\n" +
+            "- Do not translate word by word when that sounds wrong or changes the meaning. " +
+            "Idioms, slang, phrasal verbs and wordplay become the natural expression with the " +
+            "SAME meaning in $languageName. When a literal wording is already natural, keep it " +
+            "close to the original.\n" +
+            "- Choose each ambiguous word by the context of the whole song and of the nearby " +
+            "lines. A sentence that continues over several lines must still read correctly " +
+            "line by line.\n" +
+            "- An item wrapped in ( ) is background vocals sung along with the line before it. " +
+            "Translate it too, with the same rules, and keep it wrapped in ( ).\n" +
+            "- Keep metaphors and images as they are (translate the image, do not explain it). " +
+            "Keep the same tone, register and intensity, including profanity. Do not censor.\n" +
+            "- Leave names, ad-libs (oh, yeah, la la) and lines already in $languageName " +
+            "unchanged.$style\n" +
+            "Reply with ONLY a JSON array of exactly ${texts.size} strings: one translation per " +
+            "input line, in the same order, no notes."
         val input = JSONArray(texts).toString()
         for (endpoint in endpointsFor(key)) {
             val body = if (endpoint.gemini) geminiBody(system, input) else openAiBody(endpoint.model, system, input)
@@ -210,14 +265,14 @@ object LyricsTranslator {
             )
             .put(
                 "generationConfig",
-                JSONObject().put("responseMimeType", "application/json").put("temperature", 0.3)
+                JSONObject().put("responseMimeType", "application/json").put("temperature", 0.2)
             )
             .toString()
 
     private fun openAiBody(model: String, system: String, input: String): String =
         JSONObject()
             .put("model", model)
-            .put("temperature", 0.3)
+            .put("temperature", 0.2)
             .put(
                 "messages",
                 JSONArray()
@@ -277,6 +332,7 @@ object LyricsTranslator {
         return null
     }
 
+    /** Plain Google Translate (word-near). DISABLED for now: nothing calls it. */
     private fun request(text: String, language: String): String? {
         val body = "client=gtx&sl=auto&dt=t&tl=" + URLEncoder.encode(language, "UTF-8") +
             "&q=" + URLEncoder.encode(text, "UTF-8")
@@ -312,9 +368,8 @@ object LyricsTranslator {
     private fun cacheFile(context: Context, song: Song): File {
         val key = "${song.title}|${song.artistName}".hashCode()
         val language = targetLanguage().replace(Regex("[^A-Za-z0-9-]"), "_")
-        // Arabic is saved apart so older dialect translations are not shown again
-        val kind = if (language.startsWith("ar")) "_msa" else ""
-        return File(File(context.filesDir, "lyrics_translations"), "${key}_$language$kind.json")
+        // Bump PROMPT_VERSION when the prompt changes, so older translations are not shown again
+        return File(File(context.filesDir, "lyrics_translations"), "${key}_${language}_$PROMPT_VERSION.json")
     }
 
     private fun save(context: Context, song: Song, lyrics: WordLyrics, lines: List<String?>) {
