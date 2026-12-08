@@ -38,7 +38,7 @@ object LyricsTranslator {
     private const val TAG = "LyricsTranslator"
     private const val CHUNK = 25
     private const val SETTING_DEVICE = "auto"
-    private const val PROMPT_VERSION = "v4"
+    private const val PROMPT_VERSION = "v5"
     /** The last reason a translation failed, shown to the person so it can be fixed. */
     @Volatile
     var lastError: String = ""
@@ -135,7 +135,7 @@ object LyricsTranslator {
             try {
                 for (chunk in items.chunked(if (PreferenceUtil.lyricsTranslationApiKey.isNotBlank()) 150 else CHUNK)) {
                     val texts = chunk.map { it.text }
-                    val translated = requestChunk(song, texts, language) ?: return@withContext null
+                    val translated = requestChunk(texts, language) ?: return@withContext null
                     for ((n, item) in chunk.withIndex()) {
                         val line = translated[n].trim()
                         // The same text back means the line is already in this language
@@ -176,11 +176,11 @@ object LyricsTranslator {
     // ---- Internet --------------------------------------------------------------------------
 
     /** TEMPORARY TEST: AI only, no Google fallback. Null (-> failure toast) when AI fails. */
-    private fun requestChunk(song: Song, texts: List<String>, language: String): List<String>? =
-        aiRequest(song, texts, language)
+    private fun requestChunk(texts: List<String>, language: String): List<String>? =
+        aiRequest(texts, language)
 
     /** Meaning-based translation of all lines at once by an LLM; null when no key or any failure. */
-    private fun aiRequest(song: Song, texts: List<String>, language: String): List<String>? {
+    private fun aiRequest(texts: List<String>, language: String): List<String>? {
         lastError = ""
         val key = PreferenceUtil.lyricsTranslationApiKey
         if (key.isBlank()) {
@@ -191,37 +191,20 @@ object LyricsTranslator {
             .getDisplayLanguage(Locale.ENGLISH).ifBlank { language }
         // Arabic must be simple Modern Standard Arabic, never a dialect
         val style = if (language.startsWith("ar")) {
-            "\n- Write in simple, clear Modern Standard Arabic (Fusha Mubassata): easy everyday " +
+            " Write in simple, clear Modern Standard Arabic (Fusha Mubassata): easy everyday " +
                 "words and short natural sentences that any Arabic speaker understands. Never use " +
                 "any dialect (Egyptian, Gulf, Levantine, Maghrebi) and avoid heavy classical or " +
                 "literary vocabulary."
         } else {
             ""
         }
-        val system = "You are a careful translator of song lyrics into $languageName. The song " +
-            "is \"${song.title}\" by ${song.artistName}. The input is the whole song, one " +
-            "lyric line per array item.\n" +
-            "Goal: a faithful, balanced translation. It must say exactly what the original " +
-            "says, and read naturally in $languageName.\n" +
-            "- Keep the exact meaning of every line: who speaks to whom (I, you, he, she, we, " +
-            "they), the tense, negations, questions, numbers, names and concrete facts. Never " +
-            "add, drop, soften, intensify or invent anything, and never explain or interpret " +
-            "the song.\n" +
-            "- Do not translate word by word when that sounds wrong or changes the meaning. " +
-            "Idioms, slang, phrasal verbs and wordplay become the natural expression with the " +
-            "SAME meaning in $languageName. When a literal wording is already natural, keep it " +
-            "close to the original.\n" +
-            "- Choose each ambiguous word by the context of the whole song and of the nearby " +
-            "lines. A sentence that continues over several lines must still read correctly " +
-            "line by line.\n" +
-            "- An item wrapped in ( ) is background vocals sung along with the line before it. " +
-            "Translate it too, with the same rules, and keep it wrapped in ( ).\n" +
-            "- Keep metaphors and images as they are (translate the image, do not explain it). " +
-            "Keep the same tone, register and intensity, including profanity. Do not censor.\n" +
-            "- Leave names, ad-libs (oh, yeah, la la) and lines already in $languageName " +
-            "unchanged.$style\n" +
-            "Reply with ONLY a JSON array of exactly ${texts.size} strings: one translation per " +
-            "input line, in the same order, no notes."
+        val system = "You translate song lyrics into $languageName. Translate the MEANING and " +
+            "feeling, never word by word. Idioms, slang and expressions must become the natural " +
+            "equivalent in $languageName, keeping the same tone and the same intensity of " +
+            "profanity. Use the whole song as context. An item wrapped in ( ) is background " +
+            "vocals: translate it too and keep it wrapped in ( ).$style Reply with ONLY a JSON " +
+            "array of exactly ${texts.size} strings: one translation per input line, in the " +
+            "same order."
         val input = JSONArray(texts).toString()
         for (endpoint in endpointsFor(key)) {
             val body = if (endpoint.gemini) geminiBody(system, input) else openAiBody(endpoint.model, system, input)
@@ -265,14 +248,14 @@ object LyricsTranslator {
             )
             .put(
                 "generationConfig",
-                JSONObject().put("responseMimeType", "application/json").put("temperature", 0.2)
+                JSONObject().put("responseMimeType", "application/json").put("temperature", 0.3)
             )
             .toString()
 
     private fun openAiBody(model: String, system: String, input: String): String =
         JSONObject()
             .put("model", model)
-            .put("temperature", 0.2)
+            .put("temperature", 0.3)
             .put(
                 "messages",
                 JSONArray()
