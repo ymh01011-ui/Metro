@@ -43,12 +43,34 @@ object LyricsTranslator {
     var lastError: String = ""
 
     private const val GL = "https://generativelanguage.googleapis.com/v1beta/models/"
-    private val AI_ENDPOINTS = listOf(
-        GL + "gemini-flash-latest:generateContent",
-        GL + "gemini-2.5-flash:generateContent",
-        GL + "gemini-2.5-flash-lite:generateContent",
-        "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent"
-    )
+    private const val GROQ = "https://api.groq.com/openai/v1/chat/completions"
+    private const val OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
+
+    private class Endpoint(val url: String, val model: String, val gemini: Boolean)
+
+    /** The key decides the provider: "gsk_" Groq, "sk-or-" OpenRouter, anything else Gemini. */
+    private fun endpointsFor(key: String): List<Endpoint> = when {
+        key.startsWith("gsk_") -> listOf(
+            Endpoint(GROQ, "llama-3.3-70b-versatile", false),
+            Endpoint(GROQ, "llama-3.1-8b-instant", false)
+        )
+        key.startsWith("sk-or-") -> listOf(
+            Endpoint(OPENROUTER, "meta-llama/llama-3.3-70b-instruct:free", false),
+            Endpoint(OPENROUTER, "google/gemma-3-27b-it:free", false)
+        )
+        // The free quota of Gemini is counted per model, so many models give more room
+        else -> listOf(
+            Endpoint(GL + "gemini-flash-lite-latest:generateContent", "gemini-flash-lite-latest", true),
+            Endpoint(GL + "gemini-flash-latest:generateContent", "gemini-flash-latest", true),
+            Endpoint(GL + "gemini-2.5-flash-lite:generateContent", "gemini-2.5-flash-lite", true),
+            Endpoint(GL + "gemini-2.5-flash:generateContent", "gemini-2.5-flash", true),
+            Endpoint(
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent",
+                "vertex-2.5-flash",
+                true
+            )
+        )
+    }
 
     /** The language code lines are translated into right now. */
     fun targetLanguage(): String {
@@ -145,7 +167,36 @@ object LyricsTranslator {
             "equivalent in $languageName, keeping the same tone and the same intensity of " +
             "profanity. Use the whole song as context.$style Reply with ONLY a JSON array of " +
             "exactly ${texts.size} strings: one translation per input line, in the same order."
-        val body = JSONObject()
+        val input = JSONArray(texts).toString()
+        for (endpoint in endpointsFor(key)) {
+            val body = if (endpoint.gemini) geminiBody(system, input) else openAiBody(endpoint.model, system, input)
+            val headers = if (endpoint.gemini) {
+                mapOf("x-goog-api-key" to key)
+            } else {
+                mapOf("Authorization" to "Bearer $key")
+            }
+            val answer = post(endpoint, headers, body) ?: continue
+            try {
+                val text = if (endpoint.gemini) {
+                    JSONObject(answer).getJSONArray("candidates").getJSONObject(0)
+                        .getJSONObject("content").getJSONArray("parts").getJSONObject(0)
+                        .getString("text")
+                } else {
+                    JSONObject(answer).getJSONArray("choices").getJSONObject(0)
+                        .getJSONObject("message").getString("content")
+                }
+                val lines = parseLines(text, texts.size)
+                if (lines != null) return lines
+                lastError += "\n${endpoint.model}: wrong number of lines"
+            } catch (e: Exception) {
+                lastError += "\n${endpoint.model}: bad answer ${e.message?.take(60)}"
+            }
+        }
+        return null
+    }
+
+    private fun geminiBody(system: String, input: String): String =
+        JSONObject()
             .put(
                 "systemInstruction",
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system)))
@@ -153,12 +204,8 @@ object LyricsTranslator {
             .put(
                 "contents",
                 JSONArray().put(
-                    JSONObject().put(
-                        "role", "user"
-                    ).put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", JSONArray(texts).toString()))
-                    )
+                    JSONObject().put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", input)))
                 )
             )
             .put(
@@ -166,28 +213,38 @@ object LyricsTranslator {
                 JSONObject().put("responseMimeType", "application/json").put("temperature", 0.3)
             )
             .toString()
-        for (endpoint in AI_ENDPOINTS) {
-            val answer = post(endpoint, key, body) ?: continue
-            try {
-                val text = JSONObject(answer).getJSONArray("candidates").getJSONObject(0)
-                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0)
-                    .getString("text")
-                val array = JSONArray(text)
-                // The number of lines must match, or the timing would drift
-                if (array.length() == texts.size) return List(array.length()) { array.getString(it) }
-                lastError += "\nlines ${array.length()}/${texts.size}"
-            } catch (e: Exception) {
-                lastError += "\nbad answer: ${e.message?.take(60)}"
-            }
-        }
-        return null
+
+    private fun openAiBody(model: String, system: String, input: String): String =
+        JSONObject()
+            .put("model", model)
+            .put("temperature", 0.3)
+            .put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", system))
+                    .put(JSONObject().put("role", "user").put("content", input))
+            )
+            .toString()
+
+    /** Finds the JSON array in [text] (models sometimes add words or code fences around it). */
+    private fun parseLines(text: String, size: Int): List<String>? {
+        val start = text.indexOf('[')
+        val end = text.lastIndexOf(']')
+        if (start < 0 || end <= start) return null
+        val array = JSONArray(text.substring(start, end + 1))
+        // The number of lines must match, or the timing would drift
+        if (array.length() != size) return null
+        return List(size) { array.optString(it, "") }
     }
 
-    /** POSTs [json] (retrying once when overloaded); null with the reason added to [lastError]. */
-    private fun post(endpoint: String, key: String, json: String): String? {
-        val model = endpoint.substringAfter("models/").substringBefore(":")
+    /**
+     * POSTs [json]; retries once only when the server is overloaded (503). A 429 means the quota
+     * of that model is used up, so the next model is tried at once instead of wasting requests.
+     * Null with the reason added to [lastError].
+     */
+    private fun post(endpoint: Endpoint, headers: Map<String, String>, json: String): String? {
         repeat(2) { attempt ->
-            val connection = URL(endpoint).openConnection() as HttpURLConnection
+            val connection = URL(endpoint.url).openConnection() as HttpURLConnection
             var retry = false
             try {
                 connection.requestMethod = "POST"
@@ -195,21 +252,22 @@ object LyricsTranslator {
                 connection.readTimeout = 40000
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                connection.setRequestProperty("x-goog-api-key", key)
+                headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
                 connection.outputStream.use { it.write(json.toByteArray()) }
                 val code = connection.responseCode
                 if (code == 200) return connection.inputStream.bufferedReader().use { it.readText() }
                 val err = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 val message = try {
-                    JSONObject(err).getJSONObject("error").getString("message")
+                    val error = JSONObject(err).get("error")
+                    if (error is JSONObject) error.getString("message") else error.toString()
                 } catch (e: Exception) {
                     err
                 }
-                lastError += "\n$model $code: ${message.take(90)}"
-                retry = (code == 503 || code == 429) && attempt == 0
+                lastError += "\n${endpoint.model} $code: ${message.take(90)}"
+                retry = code == 503 && attempt == 0
             } catch (e: Exception) {
                 Log.w(TAG, "AI request failed", e)
-                lastError += "\n$model ${e.javaClass.simpleName}"
+                lastError += "\n${endpoint.model} ${e.javaClass.simpleName}"
             } finally {
                 connection.disconnect()
             }
