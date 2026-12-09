@@ -669,8 +669,20 @@ object PreferenceUtil {
     val lyricsTranslationLanguage: String
         get() = sharedPreferences.getString(LYRICS_TRANSLATION_LANGUAGE, "auto") ?: "auto"
 
+    /**
+     * Every saved AI key, in the order they are tried. They are stored in the same setting as
+     * before, one per line, so a single key saved by an older version still works.
+     */
+    var lyricsTranslationApiKeys: List<String>
+        get() = (sharedPreferences.getString(LYRICS_TRANSLATION_API_KEY, "") ?: "")
+            .split(Regex("[\\s,;]+")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        set(value) = sharedPreferences.edit {
+            putString(LYRICS_TRANSLATION_API_KEY, value.joinToString("\n"))
+        }
+
+    /** The first saved key, or "" when there is none. */
     val lyricsTranslationApiKey: String
-        get() = sharedPreferences.getString(LYRICS_TRANSLATION_API_KEY, "")?.trim() ?: ""
+        get() = lyricsTranslationApiKeys.firstOrNull() ?: ""
 
     val rememberLastTab: Boolean
         get() = sharedPreferences.getBoolean(REMEMBER_LAST_TAB, true)
