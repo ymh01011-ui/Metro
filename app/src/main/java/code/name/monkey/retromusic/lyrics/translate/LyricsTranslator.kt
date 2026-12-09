@@ -65,12 +65,13 @@ object LyricsTranslator {
 
     private fun endpointsFor(key: String): List<Endpoint> = when {
         key.startsWith("gsk_") -> listOf(
-            Endpoint(GROQ, "llama-3.3-70b-versatile", false, key),
-            Endpoint(GROQ, "llama-3.1-8b-instant", false, key)
+            // Groq retired its Llama models for free accounts on 16 Aug 2026 (they answer 404)
+            Endpoint(GROQ, "openai/gpt-oss-120b", false, key),
+            Endpoint(GROQ, "openai/gpt-oss-20b", false, key)
         )
         key.startsWith("sk-or-") -> listOf(
-            Endpoint(OPENROUTER, "meta-llama/llama-3.3-70b-instruct:free", false, key),
-            Endpoint(OPENROUTER, "google/gemma-3-27b-it:free", false, key)
+            Endpoint(OPENROUTER, "google/gemma-4-31b-it:free", false, key),
+            Endpoint(OPENROUTER, "meta-llama/llama-3.3-70b-instruct:free", false, key)
         )
         // The free quota of Gemini is counted per model, so many models give more room
         else -> listOf(
@@ -305,8 +306,8 @@ object LyricsTranslator {
             )
             .toString()
 
-    private fun openAiBody(model: String, system: String, input: String): String =
-        JSONObject()
+    private fun openAiBody(model: String, system: String, input: String): String {
+        val body = JSONObject()
             .put("model", model)
             .put("temperature", 0.3)
             .put(
@@ -315,7 +316,14 @@ object LyricsTranslator {
                     .put(JSONObject().put("role", "system").put("content", system))
                     .put(JSONObject().put("role", "user").put("content", input))
             )
-            .toString()
+        if (model.startsWith("openai/gpt-oss")) {
+            // These models think before they answer: a short think keeps the answer fast, and a
+            // cap keeps the request under the free limit of 8000 tokens a minute
+            body.put("reasoning_effort", "low")
+            body.put("max_completion_tokens", 4096)
+        }
+        return body.toString()
+    }
 
     /** Finds the JSON array in [text] (models sometimes add words or code fences around it). */
     private fun parseLines(text: String, size: Int): List<String>? {
