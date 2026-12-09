@@ -38,9 +38,10 @@
         android:summary="%s"
         android:title="@string/pref_title_lyrics_translation_language" />
 
-    <EditTextPreference
+    <Preference
         android:key="lyrics_translation_api_key"
         android:layout="@layout/list_item_view"
+        android:persistent="false"
         android:summary="@string/pref_summary_lyrics_translation_key"
         android:title="@string/pref_title_lyrics_translation_key" />
 
