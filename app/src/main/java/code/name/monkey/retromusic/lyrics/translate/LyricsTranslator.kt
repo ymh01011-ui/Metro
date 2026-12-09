@@ -47,30 +47,84 @@ object LyricsTranslator {
     private const val GROQ = "https://api.groq.com/openai/v1/chat/completions"
     private const val OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 
-    private class Endpoint(val url: String, val model: String, val gemini: Boolean)
+    /** One model of one key. [label] is what the error messages call it. */
+    private class Endpoint(
+        val url: String,
+        val model: String,
+        val gemini: Boolean,
+        val key: String,
+        var label: String = model
+    )
 
     /** The key decides the provider: "gsk_" Groq, "sk-or-" OpenRouter, anything else Gemini. */
+    fun providerName(key: String): String = when {
+        key.startsWith("gsk_") -> "Groq"
+        key.startsWith("sk-or-") -> "OpenRouter"
+        else -> "Gemini"
+    }
+
     private fun endpointsFor(key: String): List<Endpoint> = when {
         key.startsWith("gsk_") -> listOf(
-            Endpoint(GROQ, "llama-3.3-70b-versatile", false),
-            Endpoint(GROQ, "llama-3.1-8b-instant", false)
+            Endpoint(GROQ, "llama-3.3-70b-versatile", false, key),
+            Endpoint(GROQ, "llama-3.1-8b-instant", false, key)
         )
         key.startsWith("sk-or-") -> listOf(
-            Endpoint(OPENROUTER, "meta-llama/llama-3.3-70b-instruct:free", false),
-            Endpoint(OPENROUTER, "google/gemma-3-27b-it:free", false)
+            Endpoint(OPENROUTER, "meta-llama/llama-3.3-70b-instruct:free", false, key),
+            Endpoint(OPENROUTER, "google/gemma-3-27b-it:free", false, key)
         )
         // The free quota of Gemini is counted per model, so many models give more room
         else -> listOf(
-            Endpoint(GL + "gemini-flash-lite-latest:generateContent", "gemini-flash-lite-latest", true),
-            Endpoint(GL + "gemini-flash-latest:generateContent", "gemini-flash-latest", true),
-            Endpoint(GL + "gemini-2.5-flash-lite:generateContent", "gemini-2.5-flash-lite", true),
-            Endpoint(GL + "gemini-2.5-flash:generateContent", "gemini-2.5-flash", true),
+            Endpoint(GL + "gemini-flash-lite-latest:generateContent", "gemini-flash-lite-latest", true, key),
+            Endpoint(GL + "gemini-flash-latest:generateContent", "gemini-flash-latest", true, key),
+            Endpoint(GL + "gemini-2.5-flash-lite:generateContent", "gemini-2.5-flash-lite", true, key),
+            Endpoint(GL + "gemini-2.5-flash:generateContent", "gemini-2.5-flash", true, key),
             Endpoint(
                 "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent",
                 "vertex-2.5-flash",
-                true
+                true,
+                key
             )
         )
+    }
+
+    /**
+     * Every model of every key, best model first: the first model of all keys, then the second
+     * model of all keys, and so on. So when a key reaches its limit, the next key is tried
+     * before a weaker model of the same key.
+     */
+    private fun allEndpoints(keys: List<String>): List<Endpoint> {
+        val perKey = keys.map { endpointsFor(it) }
+        val totals = keys.groupingBy { providerName(it) }.eachCount()
+        val seen = HashMap<String, Int>()
+        keys.forEachIndexed { i, key ->
+            val provider = providerName(key)
+            val n = (seen[provider] ?: 0) + 1
+            seen[provider] = n
+            val tag = if ((totals[provider] ?: 1) > 1) "$provider#$n" else provider
+            perKey[i].forEach { it.label = "$tag ${it.model}" }
+        }
+        val out = ArrayList<Endpoint>()
+        val most = perKey.maxOfOrNull { it.size } ?: 0
+        for (level in 0 until most) {
+            for (list in perKey) list.getOrNull(level)?.let { out.add(it) }
+        }
+        return out
+    }
+
+    // Models and keys that just failed are left alone for a while, so a limit that was hit is
+    // not hammered again by every following song. Key = "key|model", or "key|*" for a whole key.
+    private val blocked = HashMap<String, Long>()
+
+    @Synchronized
+    private fun isBlocked(endpoint: Endpoint): Boolean {
+        val now = System.currentTimeMillis()
+        return (blocked[endpoint.key + "|" + endpoint.model] ?: 0L) > now ||
+            (blocked[endpoint.key + "|*"] ?: 0L) > now
+    }
+
+    @Synchronized
+    private fun block(key: String, model: String, ms: Long) {
+        blocked[key + "|" + model] = System.currentTimeMillis() + ms
     }
 
     /** The language code lines are translated into right now. */
@@ -182,8 +236,8 @@ object LyricsTranslator {
     /** Meaning-based translation of all lines at once by an LLM; null when no key or any failure. */
     private fun aiRequest(texts: List<String>, language: String): List<String>? {
         lastError = ""
-        val key = PreferenceUtil.lyricsTranslationApiKey
-        if (key.isBlank()) {
+        val keys = PreferenceUtil.lyricsTranslationApiKeys
+        if (keys.isEmpty()) {
             lastError = "No API key"
             return null
         }
@@ -206,14 +260,12 @@ object LyricsTranslator {
             "array of exactly ${texts.size} strings: one translation per input line, in the " +
             "same order."
         val input = JSONArray(texts).toString()
-        for (endpoint in endpointsFor(key)) {
+        var tried = 0
+        for (endpoint in allEndpoints(keys)) {
+            if (isBlocked(endpoint)) continue
+            tried++
             val body = if (endpoint.gemini) geminiBody(system, input) else openAiBody(endpoint.model, system, input)
-            val headers = if (endpoint.gemini) {
-                mapOf("x-goog-api-key" to key)
-            } else {
-                mapOf("Authorization" to "Bearer $key")
-            }
-            val answer = post(endpoint, headers, body) ?: continue
+            val answer = post(endpoint, body) ?: continue
             try {
                 val text = if (endpoint.gemini) {
                     JSONObject(answer).getJSONArray("candidates").getJSONObject(0)
@@ -225,11 +277,12 @@ object LyricsTranslator {
                 }
                 val lines = parseLines(text, texts.size)
                 if (lines != null) return lines
-                lastError += "\n${endpoint.model}: wrong number of lines"
+                lastError += "\n${endpoint.label}: wrong number of lines"
             } catch (e: Exception) {
-                lastError += "\n${endpoint.model}: bad answer ${e.message?.take(60)}"
+                lastError += "\n${endpoint.label}: bad answer ${e.message?.take(60)}"
             }
         }
+        if (tried == 0) lastError = "All keys are busy or at their limit. Try again in a few minutes."
         return null
     }
 
@@ -276,11 +329,15 @@ object LyricsTranslator {
     }
 
     /**
-     * POSTs [json]; retries once only when the server is overloaded (503). A 429 means the quota
-     * of that model is used up, so the next model is tried at once instead of wasting requests.
-     * Null with the reason added to [lastError].
+     * POSTs [json]; retries once only when the server is overloaded (503). A model or key that
+     * failed is left alone for a while (see [block]). Null with the reason added to [lastError].
      */
-    private fun post(endpoint: Endpoint, headers: Map<String, String>, json: String): String? {
+    private fun post(endpoint: Endpoint, json: String): String? {
+        val headers = if (endpoint.gemini) {
+            mapOf("x-goog-api-key" to endpoint.key)
+        } else {
+            mapOf("Authorization" to "Bearer ${endpoint.key}")
+        }
         repeat(2) { attempt ->
             val connection = URL(endpoint.url).openConnection() as HttpURLConnection
             var retry = false
@@ -301,11 +358,23 @@ object LyricsTranslator {
                 } catch (e: Exception) {
                     err
                 }
-                lastError += "\n${endpoint.model} $code: ${message.take(90)}"
-                retry = code == 503 && attempt == 0
+                lastError += "\n${endpoint.label} $code: ${message.take(90)}"
+                when {
+                    code == 503 -> if (attempt == 0) retry = true else block(endpoint.key, endpoint.model, 30_000L)
+                    // The quota is counted per model: a daily one lasts long, a per-minute one not
+                    code == 429 -> block(
+                        endpoint.key,
+                        endpoint.model,
+                        if (message.contains("day", ignoreCase = true)) 30 * 60_000L else 2 * 60_000L
+                    )
+                    // A wrong key: leave all its models alone
+                    code == 401 || code == 403 || (code == 400 && message.contains("key", ignoreCase = true)) ->
+                        block(endpoint.key, "*", 10 * 60_000L)
+                    code == 404 -> block(endpoint.key, endpoint.model, 10 * 60_000L)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "AI request failed", e)
-                lastError += "\n${endpoint.model} ${e.javaClass.simpleName}"
+                lastError += "\n${endpoint.label} ${e.javaClass.simpleName}"
             } finally {
                 connection.disconnect()
             }
