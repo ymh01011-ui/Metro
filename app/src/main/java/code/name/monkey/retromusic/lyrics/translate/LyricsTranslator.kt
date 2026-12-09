@@ -38,7 +38,7 @@ object LyricsTranslator {
     private const val TAG = "LyricsTranslator"
     private const val CHUNK = 25
     private const val SETTING_DEVICE = "auto"
-    private const val PROMPT_VERSION = "v5"
+    private const val PROMPT_VERSION = "v7"
     /** The last reason a translation failed, shown to the person so it can be fixed. */
     @Volatile
     var lastError: String = ""
@@ -171,6 +171,7 @@ object LyricsTranslator {
     suspend fun translate(context: Context, song: Song, lyrics: WordLyrics): List<String?>? =
         withContext(Dispatchers.IO) {
             cached(context, song, lyrics)?.let { return@withContext it }
+            lastError = ""
             val language = targetLanguage()
             // Every piece worth translating: a lyric line, or the background vocals of a line.
             // Only text with letters is sent (not "♪" or "...").
@@ -188,9 +189,19 @@ object LyricsTranslator {
             val main = arrayOfNulls<String>(lyrics.lines.size)
             val background = arrayOfNulls<String>(lyrics.lines.size)
             try {
-                for (chunk in items.chunked(if (PreferenceUtil.lyricsTranslationApiKey.isNotBlank()) 150 else CHUNK)) {
+                // Step 1: the model reads the WHOLE song first and writes a briefing for step 2
+                // (story, who speaks to whom, genders, hard expressions). Without it (the request
+                // failed) step 2 reads the song by itself.
+                val briefing = understand(song, items, language).orEmpty()
+                // What step 2 understood of the song goes on to the next part of a long song
+                var songContext = ""
+                val chunks = items.chunked(if (PreferenceUtil.lyricsTranslationApiKey.isNotBlank()) 150 else CHUNK)
+                for (chunk in chunks) {
                     val texts = chunk.map { it.text }
-                    val translated = requestChunk(texts, language) ?: return@withContext null
+                    val answer = translateChunk(song, texts, language, briefing, songContext)
+                        ?: return@withContext null
+                    if (answer.context.isNotBlank()) songContext = answer.context
+                    val translated = answer.lines
                     for ((n, item) in chunk.withIndex()) {
                         val line = translated[n].trim()
                         // The same text back means the line is already in this language
@@ -230,20 +241,64 @@ object LyricsTranslator {
 
     // ---- Internet --------------------------------------------------------------------------
 
-    /** TEMPORARY TEST: AI only, no Google fallback. Null (-> failure toast) when AI fails. */
-    private fun requestChunk(texts: List<String>, language: String): List<String>? =
-        aiRequest(texts, language)
+    /** The answer of the model: the translated lines and, when it had no briefing, its own note. */
+    private class AiAnswer(val lines: List<String>, val context: String)
 
-    /** Meaning-based translation of all lines at once by an LLM; null when no key or any failure. */
-    private fun aiRequest(texts: List<String>, language: String): List<String>? {
-        lastError = ""
+    private fun languageName(language: String): String =
+        Locale.forLanguageTag(language).getDisplayLanguage(Locale.ENGLISH).ifBlank { language }
+
+    private fun songInfo(song: Song): String {
+        val album = song.albumName.takeIf { it.isNotBlank() && !it.equals("unknown", true) }
+        return "The song is \"${song.title}\" by ${song.artistName}" +
+            (if (album != null) " (album \"$album\")" else "") +
+            ". Use what you know about the song and the artist."
+    }
+
+    /**
+     * Step 1: sends the WHOLE lyrics and gets back a briefing for the translator: the story, who
+     * sings, who is addressed, genders, tone, and the real meaning of slang and idioms. Null when
+     * there is no key or every model failed (the translation then goes on without it).
+     */
+    private fun understand(song: Song, items: List<Item>, language: String): String? {
+        val keys = PreferenceUtil.lyricsTranslationApiKeys
+        if (keys.isEmpty()) return null
+        val languageName = languageName(language)
+        val system = "You are an expert in song lyrics. ${songInfo(song)}\n" +
+            "Below are ALL the lyrics of the song, one line per row. Read the whole song first. " +
+            "Then write a briefing, in English, plain text (no JSON, no markdown), of at most " +
+            "300 words, for a translator who will translate this song into $languageName. " +
+            "Cover: 1) the story and meaning of the song, and how it changes from part to part; " +
+            "2) who is singing (and their gender, judged by the artist and the words); " +
+            "3) who is addressed in each part: who \"you\" is, and who \"he\", \"she\" and " +
+            "\"they\" are (and their gender); 4) the tone and register, and how strong the " +
+            "language is; 5) every slang word, idiom, wordplay, reference or ambiguous word " +
+            "whose literal meaning would mislead, with what it really means here; 6) where " +
+            "$languageName must mark gender or number (verbs, adjectives, pronouns), which form " +
+            "to use. Rows wrapped in ( ) are background vocals."
+        val input = items.take(400).withIndex().joinToString("\n") { "${it.index + 1}. ${it.value.text}" }
+        return callModel(keys, system, input, json = false, maxTokens = 1500) { text ->
+            text.trim().takeIf { it.length > 40 }
+        }
+    }
+
+    /**
+     * Step 2: meaning-based translation of [texts] (one string per line) by an LLM; null when
+     * there is no key or every model failed. [briefing] is what step 1 understood of the whole
+     * song; [songContext] is what the earlier part of a long song gave (when no briefing).
+     */
+    private fun translateChunk(
+        song: Song,
+        texts: List<String>,
+        language: String,
+        briefing: String,
+        songContext: String
+    ): AiAnswer? {
         val keys = PreferenceUtil.lyricsTranslationApiKeys
         if (keys.isEmpty()) {
             lastError = "No API key"
             return null
         }
-        val languageName = Locale.forLanguageTag(language)
-            .getDisplayLanguage(Locale.ENGLISH).ifBlank { language }
+        val languageName = languageName(language)
         // Arabic must be simple Modern Standard Arabic, never a dialect
         val style = if (language.startsWith("ar")) {
             " Write in simple, clear Modern Standard Arabic (Fusha Mubassata): easy everyday " +
@@ -253,32 +308,81 @@ object LyricsTranslator {
         } else {
             ""
         }
-        val system = "You translate song lyrics into $languageName. Translate the MEANING and " +
-            "feeling, never word by word. Idioms, slang and expressions must become the natural " +
-            "equivalent in $languageName, keeping the same tone and the same intensity of " +
-            "profanity. Use the whole song as context. An item wrapped in ( ) is background " +
-            "vocals: translate it too and keep it wrapped in ( ).$style Reply with ONLY a JSON " +
-            "array of exactly ${texts.size} strings: one translation per input line, in the " +
-            "same order."
+        val rules = "Translate every line by its MEANING and feeling, never word by word. Idioms, " +
+            "slang and expressions must become the natural equivalent in $languageName, keeping " +
+            "the same tone and the same intensity of profanity. Who \"I\", \"you\", \"he\", " +
+            "\"she\", \"we\" and \"they\" are must be the same from the first line to the " +
+            "last: where $languageName marks gender or number (verbs, adjectives, pronouns), " +
+            "follow the speaker and the person addressed. When the gender of the person " +
+            "addressed is not clear, take the most likely one and never switch it between " +
+            "lines. An item wrapped in ( ) is background vocals: translate it too and keep it " +
+            "wrapped in ( ).$style"
+        val system = if (briefing.isNotBlank()) {
+            "You translate song lyrics into $languageName. ${songInfo(song)}\n" +
+                "Someone who read the WHOLE song wrote this briefing for you. Understand it " +
+                "before you translate, and follow it:\n\"\"\"\n$briefing\n\"\"\"\n" +
+                "The input is a JSON array: one lyric line per item, in song order. $rules " +
+                "When the briefing and a line disagree, the line wins.\n" +
+                "Reply with ONLY a JSON object: {\"lines\": [...]} where lines has exactly " +
+                "${texts.size} strings, one translation per input line, in the same order."
+        } else {
+            val earlier = if (songContext.isBlank()) {
+                ""
+            } else {
+                " This is a LATER PART of the song. What was understood from the earlier part: " +
+                    "\"$songContext\". Keep it, unless these lines clearly change it."
+            }
+            "You translate song lyrics into $languageName. ${songInfo(song)}$earlier\n" +
+                "The input is a JSON array: one lyric line per item, in song order. Read ALL of " +
+                "it first, because every line must be understood through the whole song.\n" +
+                "Step 1, field \"context\": in at most 3 short sentences, in English, say who " +
+                "is speaking (and their gender, judged by the artist and the words), who they " +
+                "speak to (and their gender), what the situation or story is, and the tone.\n" +
+                "Step 2, field \"lines\": $rules\n" +
+                "Reply with ONLY a JSON object: {\"context\": \"...\", \"lines\": [...]} " +
+                "where lines has exactly ${texts.size} strings, one translation per input line, " +
+                "in the same order."
+        }
         val input = JSONArray(texts).toString()
+        return callModel(keys, system, input, json = true, maxTokens = 4096) { text ->
+            parseAnswer(text, texts.size)
+        }
+    }
+
+    /**
+     * Sends [system] and [input] to the models in turn (see [allEndpoints]) until one gives an
+     * answer that [accept] takes. Null when none does; the reasons are in [lastError].
+     */
+    private fun <T> callModel(
+        keys: List<String>,
+        system: String,
+        input: String,
+        json: Boolean,
+        maxTokens: Int,
+        accept: (String) -> T?
+    ): T? {
         var tried = 0
         for (endpoint in allEndpoints(keys)) {
             if (isBlocked(endpoint)) continue
             tried++
-            val body = if (endpoint.gemini) geminiBody(system, input) else openAiBody(endpoint.model, system, input)
-            val answer = post(endpoint, body) ?: continue
+            val body = if (endpoint.gemini) {
+                geminiBody(system, input, json)
+            } else {
+                openAiBody(endpoint.model, system, input, maxTokens)
+            }
+            val reply = post(endpoint, body) ?: continue
             try {
                 val text = if (endpoint.gemini) {
-                    JSONObject(answer).getJSONArray("candidates").getJSONObject(0)
+                    JSONObject(reply).getJSONArray("candidates").getJSONObject(0)
                         .getJSONObject("content").getJSONArray("parts").getJSONObject(0)
                         .getString("text")
                 } else {
-                    JSONObject(answer).getJSONArray("choices").getJSONObject(0)
+                    JSONObject(reply).getJSONArray("choices").getJSONObject(0)
                         .getJSONObject("message").getString("content")
                 }
-                val lines = parseLines(text, texts.size)
-                if (lines != null) return lines
-                lastError += "\n${endpoint.label}: wrong number of lines"
+                val result = accept(text)
+                if (result != null) return result
+                lastError += "\n${endpoint.label}: unusable answer (wrong number of lines?)"
             } catch (e: Exception) {
                 lastError += "\n${endpoint.label}: bad answer ${e.message?.take(60)}"
             }
@@ -287,7 +391,7 @@ object LyricsTranslator {
         return null
     }
 
-    private fun geminiBody(system: String, input: String): String =
+    private fun geminiBody(system: String, input: String, json: Boolean): String =
         JSONObject()
             .put(
                 "systemInstruction",
@@ -302,11 +406,13 @@ object LyricsTranslator {
             )
             .put(
                 "generationConfig",
-                JSONObject().put("responseMimeType", "application/json").put("temperature", 0.3)
+                JSONObject().put("temperature", 0.3).also {
+                    if (json) it.put("responseMimeType", "application/json")
+                }
             )
             .toString()
 
-    private fun openAiBody(model: String, system: String, input: String): String {
+    private fun openAiBody(model: String, system: String, input: String, maxTokens: Int): String {
         val body = JSONObject()
             .put("model", model)
             .put("temperature", 0.3)
@@ -320,9 +426,32 @@ object LyricsTranslator {
             // These models think before they answer: a short think keeps the answer fast, and a
             // cap keeps the request under the free limit of 8000 tokens a minute
             body.put("reasoning_effort", "low")
-            body.put("max_completion_tokens", 4096)
+            body.put("max_completion_tokens", maxTokens)
         }
         return body.toString()
+    }
+
+    /**
+     * The answer {"context": "...", "lines": [...]} found in [text] (models sometimes add words
+     * or code fences around it). A plain array of lines is accepted too. Null when the number of
+     * lines is wrong, because the timing would drift.
+     */
+    private fun parseAnswer(text: String, size: Int): AiAnswer? {
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            try {
+                val json = JSONObject(text.substring(start, end + 1))
+                val array = json.optJSONArray("lines")
+                if (array != null) {
+                    if (array.length() != size) return null
+                    return AiAnswer(List(size) { array.optString(it, "") }, json.optString("context", ""))
+                }
+            } catch (e: Exception) {
+                // Not an object: try a plain array below
+            }
+        }
+        return parseLines(text, size)?.let { AiAnswer(it, "") }
     }
 
     /** Finds the JSON array in [text] (models sometimes add words or code fences around it). */
