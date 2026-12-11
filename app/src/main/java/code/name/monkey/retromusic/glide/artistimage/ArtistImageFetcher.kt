@@ -4,7 +4,10 @@ import android.content.Context
 import com.bumptech.glide.Priority
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.data.DataFetcher
+import code.name.monkey.retromusic.animatedcover.AnimatedCoverResolver
 import code.name.monkey.retromusic.util.MusicUtil
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.FileNotFoundException
 import java.io.InputStream
@@ -33,16 +36,44 @@ class ArtistImageFetcher(
             callback.onLoadFailed(FileNotFoundException("Unknown artist, skipping image fetch"))
             return
         }
+        // 1) Apple Music (the same source and token as the album videos)
+        try {
+            val stream = fetchAppleArtistImage(artistName)
+            if (stream != null) {
+                callback.onDataReady(stream)
+                return
+            }
+        } catch (e: Exception) {
+            // Go on with Deezer
+        }
+        // 2) Deezer, when Apple Music has no picture of this artist
         try {
             val stream = fetchDeezerArtistImage(artistName)
             if (stream != null) {
                 callback.onDataReady(stream)
             } else {
-                callback.onLoadFailed(FileNotFoundException("No Deezer image found for $artistName"))
+                callback.onLoadFailed(FileNotFoundException("No image found for $artistName"))
             }
         } catch (e: Exception) {
             callback.onLoadFailed(e)
         }
+    }
+
+    /** The picture of [artistName] on Apple Music, or null when it has none (or on any failure). */
+    private fun fetchAppleArtistImage(artistName: String): InputStream? {
+        val url = runBlocking {
+            withTimeoutOrNull(20_000L) {
+                AnimatedCoverResolver.get(context).resolveArtistImage(artistName)
+            }
+        } ?: return null
+        val imageConnection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 15000
+            requestMethod = "GET"
+        }
+        connection = imageConnection
+        // A bad answer throws here, and Deezer is tried
+        return imageConnection.inputStream
     }
 
     /**
