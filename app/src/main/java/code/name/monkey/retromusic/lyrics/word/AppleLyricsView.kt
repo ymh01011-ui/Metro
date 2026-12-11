@@ -115,6 +115,9 @@ class AppleLyricsView @JvmOverloads constructor(
     private var lyrics: WordLyrics? = null
     private var rows: List<Row> = emptyList()
     private var tops = FloatArray(0)
+
+    /** The part of [tops] that is animated (the opening gaps of background lines, the dots). */
+    private var movingTops = FloatArray(0)
     private var emSize = 0f
 
     // Playback clock, smoothed between the player's coarse position updates
@@ -349,6 +352,7 @@ class AppleLyricsView @JvmOverloads constructor(
             )
         }
         tops = FloatArray(rows.size)
+        movingTops = FloatArray(rows.size)
     }
 
     @Suppress("DEPRECATION")
@@ -669,12 +673,22 @@ class AppleLyricsView @JvmOverloads constructor(
     private fun computeTops() {
         val gap = emSize * 0.35f
         var y = 0f
+        var moving = 0f
         for (i in rows.indices) {
             val row = rows[i]
-            if (i == dotsRowShown) y += dotsSpace() * dotsAmount
+            if (i == dotsRowShown) {
+                val dots = dotsSpace() * dotsAmount
+                y += dots
+                moving += dots
+            }
             tops[i] = y
+            movingTops[i] = moving
             y += row.main.layout.height
-            row.background?.let { y += (it.layout.height + emSize * BG_GAP_EM) * row.activation }
+            row.background?.let {
+                val space = (it.layout.height + emSize * BG_GAP_EM) * row.activation
+                y += space
+                moving += space
+            }
             row.translation?.let { y += it.height + gap * 0.5f }
             y += emSize * ROW_GAP_EM
         }
@@ -897,7 +911,10 @@ class AppleLyricsView @JvmOverloads constructor(
         for (i in rows.indices) {
             val row = rows[i]
             if (lag != 0f) settling = true
-            val rawTop = tops[i] - origin
+            // The animated part of the position (gaps that open and close) moves by whole
+            // pixels like the scroll does: the lines under it then move together, instead of
+            // each one jumping its own pixel at its own moment
+            val rawTop = tops[i] - movingTops[i] + round(movingTops[i]) - origin
             // At rest, lines sit on whole pixels so that they are as sharp as plain text
             val top = if (!manual && lag == 0f) round(rawTop) else rawTop
             val bottom = (tops.getOrNull(i + 1) ?: (tops[i] + height.toFloat())) - tops[i] + top
