@@ -685,6 +685,14 @@ class AppleLyricsView @JvmOverloads constructor(
         return tops[index] - dots - height * anchorFraction
     }
 
+    /**
+     * Where the view is scrolled to, as a whole number of pixels. Text is placed on whole
+     * pixels, so lines that are moved by fractions of a pixel jump one pixel each at its own
+     * moment, and the lines seem to shake against each other while the view scrolls. With one
+     * whole-pixel offset for all lines, they move together and keep their distances.
+     */
+    private fun scrollOrigin(resting: Float): Float = round(if (manual) manualScroll else resting - lag)
+
     private fun dotsSpace(): Float = emSize * DOTS_SPACE_EM
 
     /**
@@ -714,7 +722,7 @@ class AppleLyricsView @JvmOverloads constructor(
 
     private fun drawInterludeDots(canvas: Canvas, now: Long, resting: Float) {
         val row = rows[dotsRowShown]
-        val rowTop = tops[dotsRowShown] - if (manual) manualScroll else resting - lag
+        val rowTop = tops[dotsRowShown] - scrollOrigin(resting)
         val radius = emSize * DOT_RADIUS_EM
         val centerY = rowTop - dotsSpace() * dotsAmount + radius
         val span = (dotsTo - dotsFrom).toFloat()
@@ -885,10 +893,11 @@ class AppleLyricsView @JvmOverloads constructor(
         }
 
         val resting = restingScroll(targetIndex)
+        val origin = scrollOrigin(resting)
         for (i in rows.indices) {
             val row = rows[i]
             if (lag != 0f) settling = true
-            val rawTop = tops[i] - if (manual) manualScroll else resting - lag
+            val rawTop = tops[i] - origin
             // At rest, lines sit on whole pixels so that they are as sharp as plain text
             val top = if (!manual && lag == 0f) round(rawTop) else rawTop
             val bottom = (tops.getOrNull(i + 1) ?: (tops[i] + height.toFloat())) - tops[i] + top
