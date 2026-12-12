@@ -103,15 +103,6 @@
                         android:textColor="@android:color/white"
                         android:textStyle="bold"
                         tools:text="Adele" />
-
-                    <code.name.monkey.retromusic.views.BaselineGridTextView
-                        android:id="@+id/text"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="4dp"
-                        android:textAppearance="@style/TextViewCaption"
-                        android:textColor="#B3FFFFFF"
-                        tools:text="3 Albums • 3 Songs • 13:45" />
                 </LinearLayout>
 
                 <include
