@@ -65,15 +65,6 @@
                         android:textColor="@android:color/white"
                         android:textStyle="bold"
                         tools:text="Adele" />
-
-                    <code.name.monkey.retromusic.views.BaselineGridTextView
-                        android:id="@+id/text"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:paddingTop="2dp"
-                        android:textAppearance="@style/TextViewCaption"
-                        android:textColor="#B3FFFFFF"
-                        tools:text="3 Albums • 3 Songs • 13:45" />
                 </LinearLayout>
 
                 <!-- The artist's name in the artist's own lettering (Apple Music title logo). It is
@@ -83,7 +74,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="bottom|center_horizontal"
-                    android:layout_marginBottom="34dp"
+                    android:layout_marginBottom="14dp"
                     android:contentDescription="@null"
                     android:scaleType="fitCenter"
                     android:visibility="gone" />
