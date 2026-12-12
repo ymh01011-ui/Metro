@@ -59,7 +59,17 @@ import code.name.monkey.retromusic.model.Song
 import code.name.monkey.retromusic.repository.RealRepository
 import code.name.monkey.retromusic.util.*
 import code.name.monkey.retromusic.views.TintableToolbar
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import code.name.monkey.retromusic.animatedcover.AppleArtistArtResolver
 import com.bumptech.glide.Glide
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.engine.GlideException
+import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.Target
+import kotlinx.coroutines.Job
 import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.bumptech.glide.request.target.CustomTarget
 import com.bumptech.glide.request.transition.Transition
@@ -166,6 +176,12 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
     private var instanceDataKey: String? = null
     private var instanceDataSignature: Int = 0
     private var backgroundAnimator: ValueAnimator? = null
+
+    // Apple Music extras for the header: the artist's logo, a looping video, and the colour of
+    // the video's first picture (which then replaces the colour taken from the photo)
+    private var appleArtJob: Job? = null
+    private var artistPlayer: ExoPlayer? = null
+    private var appleVideoColor: Int? = null
     // موضع أسفل اسم الفنان بالنسبة لأعلى الـ NestedScrollView كله (مش بالنسبة
     // لأبوه المباشر بس)، محسوب مرة واحدة ومتخزن هنا. ده اللي كان ناقص: كنا
     // بنستخدم artistTitle.bottom اللي بيرجع قيمة بالنسبة لأبوه المباشر (اللي هو
@@ -693,6 +709,7 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
         this.artist = artist
         
         loadArtistImage(artist)
+        loadAppleArt(artist)
 
         binding.artistTitle.text = artist.name
         binding.text.text = String.format(
@@ -846,6 +863,132 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
         }
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Apple Music extras: logo, video, colour
+    // ---------------------------------------------------------------------------------------
+
+    private fun loadAppleArt(artist: Artist) {
+        appleArtJob?.cancel()
+        val app = requireContext().applicationContext
+        // The artist's titles in the library prove that Apple's artist of the same name is this one
+        val titles = artist.songs.map { it.title } + artist.albums.map { it.title }
+        appleArtJob = lifecycleScope.launch {
+            val art = AppleArtistArtResolver.get(app).resolve(artist.name, titles) ?: return@launch
+            if (_binding != null) applyAppleArt(art)
+        }
+    }
+
+    private fun applyAppleArt(art: AppleArtistArtResolver.Art) {
+        val b = _binding ?: return
+
+        // 1) The logo takes the place of the name
+        val logoUrl = art.logoUrl
+        if (logoUrl != null) {
+            val density = resources.displayMetrics.density
+            var w = (resources.displayMetrics.widthPixels * 0.7f).toInt()
+            var h = (w / art.logoAspect).toInt()
+            val maxH = (90 * density).toInt()
+            if (h > maxH) {
+                h = maxH
+                w = (h * art.logoAspect).toInt()
+            }
+            b.artistLogo.layoutParams = (b.artistLogo.layoutParams as FrameLayout.LayoutParams).apply {
+                width = w
+                height = h
+            }
+            Glide.with(this).load(logoUrl)
+                .listener(object : RequestListener<Drawable> {
+                    override fun onLoadFailed(
+                        e: GlideException?,
+                        model: Any?,
+                        target: Target<Drawable>?,
+                        isFirstResource: Boolean
+                    ): Boolean = false
+
+                    override fun onResourceReady(
+                        resource: Drawable?,
+                        model: Any?,
+                        target: Target<Drawable>?,
+                        dataSource: DataSource?,
+                        isFirstResource: Boolean
+                    ): Boolean {
+                        // The plain name stays in place (the toolbar title and the scroll logic
+                        // read it) but cannot be seen under the logo
+                        _binding?.let {
+                            it.artistTitle.alpha = 0f
+                            it.artistLogo.visibility = View.VISIBLE
+                        }
+                        return false
+                    }
+                })
+                .into(b.artistLogo)
+        }
+
+        // 2) The video, for the artists that have one
+        val videoUrl = art.videoUrl
+        if (videoUrl != null) {
+            art.background?.let { applyAppleColor(it) }
+            if (artistPlayer == null) startArtistVideo(videoUrl)
+        }
+    }
+
+    /** The page takes the colour of the video's first picture instead of the photo's. */
+    private fun applyAppleColor(background: Int) {
+        if (_binding == null) return
+        appleVideoColor = background
+        val stops = ArtistPaletteEngine.buildSeamlessGradient(
+            blendColor = background,
+            fadeStart = FADE_START_FRACTION
+        )
+        dominantBackgroundColor = background
+        cachedGradientStops = stops
+        hasExtractedColors = true
+        colorCache.put(detailsViewModel.cacheKey, background)
+        if (lastVisitedKey == detailsViewModel.cacheKey) {
+            lastVisitedDominantColor = background
+            lastVisitedGradientStops = stops
+        }
+        setColors(background, stops, animateBackground = true)
+        applyStatusBarAppearance(ColorUtils.calculateLuminance(background) > 0.45f)
+    }
+
+    private fun startArtistVideo(url: String) {
+        val b = _binding ?: return
+        val player = ExoPlayer.Builder(requireContext().applicationContext).build()
+        player.volume = 0f
+        player.repeatMode = Player.REPEAT_MODE_ONE
+        // A header does not need more than this, and less data is used
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setMaxVideoSize(1080, 1080)
+            .build()
+        player.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                // The video fades in over the photo
+                _binding?.artistVideo?.animate()?.alpha(1f)?.setDuration(HEADER_FADE_MS * 3)?.start()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                // The photo stays
+                releaseArtistVideo()
+            }
+        })
+        b.artistVideo.player = player
+        player.setMediaItem(MediaItem.fromUri(url))
+        player.prepare()
+        player.playWhenReady = isResumed
+        artistPlayer = player
+    }
+
+    private fun releaseArtistVideo() {
+        _binding?.artistVideo?.let {
+            it.animate().cancel()
+            it.alpha = 0f
+            it.player = null
+        }
+        artistPlayer?.release()
+        artistPlayer = null
+    }
+
     private fun loadArtistImage(artist: Artist) {
         if (cachedBitmap != null && hasExtractedColors && cachedGradientStops != null) {
             binding.image.setImageBitmap(cachedBitmap)
@@ -912,7 +1055,7 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
 
     private fun extractColorsAndApplyGradient(key: String, bitmap: Bitmap) {
         lifecycleScope.launch(Dispatchers.Default) {
-            val dominantColor = ArtistPaletteEngine.findDominantColorAtSubtitleRegion(
+            val dominantColor = appleVideoColor ?: ArtistPaletteEngine.findDominantColorAtSubtitleRegion(
                 bitmap = bitmap,
                 startRatio = 0.68f,
                 endRatio = 0.78f
@@ -1368,16 +1511,22 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
 
     override fun onResume() {
         super.onResume()
+        artistPlayer?.playWhenReady = true
         applyStatusBarAppearance(ColorUtils.calculateLuminance(dominantBackgroundColor) > 0.45f)
         glassPageColor?.let { GlassLayer.setPage(this, it) }
     }
 
     override fun onPause() {
         super.onPause()
+        artistPlayer?.playWhenReady = false
         GlassLayer.clearPage(this)
     }
 
     override fun onDestroyView() {
+        appleArtJob?.cancel()
+        appleArtJob = null
+        releaseArtistVideo()
+        appleVideoColor = null
         super.onDestroyView()
         releaseStatusBar()
         navEntry = null
