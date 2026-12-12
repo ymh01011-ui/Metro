@@ -43,6 +43,28 @@
                     android:layout_height="match_parent"
                     android:scaleType="centerCrop"
                     tools:srcCompat="@tools:sample/backgrounds/scenic" />
+
+                <!-- Looping artist video (Apple Music); same id as in the portrait layout so the
+                     binding fields are non-null. -->
+                <androidx.media3.ui.PlayerView
+                    android:id="@+id/artistVideo"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:alpha="0"
+                    app:resize_mode="zoom"
+                    app:surface_type="texture_view"
+                    app:use_controller="false" />
+
+                <!-- Artist title logo (Apple Music); hidden until loaded. -->
+                <ImageView
+                    android:id="@+id/artistLogo"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|center_horizontal"
+                    android:layout_marginBottom="16dp"
+                    android:contentDescription="@null"
+                    android:scaleType="fitCenter"
+                    android:visibility="gone" />
             </com.google.android.material.card.MaterialCardView>
         </androidx.constraintlayout.widget.ConstraintLayout>
 
