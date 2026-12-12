@@ -104,19 +104,6 @@ private const val RELEASE_DEADLINE_MS = 350L
 private const val HEADER_FADE_MS = 160L
 private const val POSTER_CAPTURE_ATTEMPTS = 4
 
-// The three round buttons under the name: white veil strength (0-255) on dark / light pages
-private const val CIRCLE_GLASS_FILM_ALPHA = 44
-private const val CIRCLE_GLASS_FILM_ALPHA_LIGHT = 90
-private const val CIRCLE_GLASS_SATURATION = 1.6f
-
-// Edge of those circles: line strength (0-255) on dark / light pages, and its width
-private const val CIRCLE_RIM_ALPHA = 85
-private const val CIRCLE_RIM_ALPHA_LIGHT = 50
-private const val CIRCLE_RIM_WIDTH_DP = 1f
-
-// tag GlassHelper gives to the edge view of a glass layer
-private const val GLASS_EDGE_TAG = "metro_glass_edge"
-
 // أقصى ضلع للصورة بالبكسل (كان 2048). الصورة بتتعرض بعرض الشاشة بس، فأكتر من
 // كده فك وذاكرة وtexture زيادة من غير فرق في الشكل، وبيقلل استخراج الألوان.
 private const val MAX_IMAGE_SIDE_PX = 1200
@@ -1292,29 +1279,6 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
             GlassHelper.syncFill(host, backdrop, true, raiseContent = false)?.apply {
                 baseColor = backgroundColor
                 pageColor = backgroundColor // الزجاج بيحدد لون الخط من لون الصفحة نفسه
-                // Frosted look of Apple Music's round buttons: a clearer, lighter veil over the
-                // blurred page than the default pill (raise CIRCLE_GLASS_FILM_ALPHA for more).
-                val lightPage = ColorUtils.calculateLuminance(backgroundColor) > 0.45f
-                filmColor = ColorUtils.setAlphaComponent(
-                    Color.WHITE,
-                    if (lightPage) CIRCLE_GLASS_FILM_ALPHA_LIGHT else CIRCLE_GLASS_FILM_ALPHA
-                )
-                saturation = CIRCLE_GLASS_SATURATION
-                // Edge: one even thin line all the way round (Apple Music). The default rim is
-                // bright on top, dim in the middle and lit again at the bottom, with a sheen
-                // over the fill, which is the difference you see next to Apple's circles.
-                val density = resources.displayMetrics.density
-                val rimColor = if (lightPage) {
-                    ColorUtils.setAlphaComponent(Color.BLACK, CIRCLE_RIM_ALPHA_LIGHT)
-                } else {
-                    ColorUtils.setAlphaComponent(Color.WHITE, CIRCLE_RIM_ALPHA)
-                }
-                findViewWithTag<View>(GLASS_EDGE_TAG)?.background =
-                    android.graphics.drawable.GradientDrawable().apply {
-                        shape = android.graphics.drawable.GradientDrawable.OVAL
-                        setColor(Color.TRANSPARENT)
-                        setStroke((CIRCLE_RIM_WIDTH_DP * density).toInt().coerceAtLeast(1), rimColor)
-                    }
             }
         }
         val bioHost = binding.fragmentArtistContent.biographyCardGlass.parent as? FrameLayout
