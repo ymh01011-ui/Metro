@@ -54,7 +54,7 @@
                     android:layout_gravity="bottom"
                     android:gravity="center"
                     android:orientation="vertical"
-                    android:paddingBottom="12dp">
+                    android:paddingBottom="4dp">
 
                     <code.name.monkey.retromusic.views.BaselineGridTextView
                         android:id="@+id/artistTitle"
@@ -74,7 +74,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="bottom|center_horizontal"
-                    android:layout_marginBottom="14dp"
+                    android:layout_marginBottom="6dp"
                     android:contentDescription="@null"
                     android:scaleType="fitCenter"
                     android:visibility="gone" />
