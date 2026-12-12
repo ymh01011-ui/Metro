@@ -31,6 +31,17 @@
                     android:scaleType="centerCrop"
                     tools:srcCompat="@tools:sample/backgrounds/scenic" />
 
+                <!-- Looping video of the artist (Apple Music), for the artists that have one. It
+                     fades in over the photo when its first picture is drawn. -->
+                <androidx.media3.ui.PlayerView
+                    android:id="@+id/artistVideo"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:alpha="0"
+                    app:resize_mode="zoom"
+                    app:surface_type="texture_view"
+                    app:use_controller="false" />
+
                 <View
                     android:id="@+id/headerGradient"
                     android:layout_width="match_parent"
@@ -64,6 +75,18 @@
                         android:textColor="#B3FFFFFF"
                         tools:text="3 Albums • 3 Songs • 13:45" />
                 </LinearLayout>
+
+                <!-- The artist's name in the artist's own lettering (Apple Music title logo). It is
+                     drawn over the plain name, which stays there, invisible. -->
+                <ImageView
+                    android:id="@+id/artistLogo"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|center_horizontal"
+                    android:layout_marginBottom="34dp"
+                    android:contentDescription="@null"
+                    android:scaleType="fitCenter"
+                    android:visibility="gone" />
             </FrameLayout>
 
             <include
