@@ -64,6 +64,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import code.name.monkey.retromusic.animatedcover.AppleArtistArtResolver
+import code.name.monkey.retromusic.animatedcover.ArtistVideoStore
+import code.name.monkey.retromusic.fragments.albums.AlbumDetailsFragment
+import android.view.TextureView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.GlideException
@@ -97,6 +102,20 @@ private const val RELEASE_DEADLINE_MS = 350L
 
 // مدة ظهور الصورة المتأخرة / تحول اللون.
 private const val HEADER_FADE_MS = 160L
+private const val POSTER_CAPTURE_ATTEMPTS = 4
+
+// The three round buttons under the name: white veil strength (0-255) on dark / light pages
+private const val CIRCLE_GLASS_FILM_ALPHA = 44
+private const val CIRCLE_GLASS_FILM_ALPHA_LIGHT = 90
+private const val CIRCLE_GLASS_SATURATION = 1.6f
+
+// Edge of those circles: line strength (0-255) on dark / light pages, and its width
+private const val CIRCLE_RIM_ALPHA = 85
+private const val CIRCLE_RIM_ALPHA_LIGHT = 50
+private const val CIRCLE_RIM_WIDTH_DP = 1f
+
+// tag GlassHelper gives to the edge view of a glass layer
+private const val GLASS_EDGE_TAG = "metro_glass_edge"
 
 // أقصى ضلع للصورة بالبكسل (كان 2048). الصورة بتتعرض بعرض الشاشة بس، فأكتر من
 // كده فك وذاكرة وtexture زيادة من غير فرق في الشكل، وبيقلل استخراج الألوان.
@@ -181,6 +200,8 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
     // the video's first picture (which then replaces the colour taken from the photo)
     private var appleArtJob: Job? = null
     private var artistPlayer: ExoPlayer? = null
+    // key of this artist in ArtistVideoStore (offline video + first-frame poster)
+    private var videoKey: String? = null
     private var appleVideoColor: Int? = null
     // موضع أسفل اسم الفنان بالنسبة لأعلى الـ NestedScrollView كله (مش بالنسبة
     // لأبوه المباشر بس)، محسوب مرة واحدة ومتخزن هنا. ده اللي كان ناقص: كنا
@@ -712,11 +733,6 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
         loadAppleArt(artist)
 
         binding.artistTitle.text = artist.name
-        binding.text.text = String.format(
-            "%s • %s",
-            MusicUtil.getArtistInfoString(requireContext(), artist),
-            MusicUtil.getReadableDurationString(MusicUtil.getTotalDuration(artist.songs))
-        )
 
         // ملحوظة: مفيش postponeEnterTransition/startPostponedEnterTransition
         // هنا - جربناها وسببت مشكلة تانية (أنيميشن الرجوع بيتلخبط). الأنيميشن
@@ -870,6 +886,19 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
     private fun loadAppleArt(artist: Artist) {
         appleArtJob?.cancel()
         val app = requireContext().applicationContext
+        val key = ArtistVideoStore.keyFor(artist.name)
+        videoKey = key
+        // A video saved on the device starts at once (after the enter animation), without
+        // waiting for the lookup, so it works offline too. An unfinished download goes on.
+        ArtistVideoStore.entry(app, key)?.let { stored ->
+            runWhenEnterSettled {
+                if (artistPlayer == null && _binding != null) {
+                    stored.background?.let { applyAppleColor(it) }
+                    startArtistVideo(stored.url, key)
+                }
+            }
+            ArtistVideoStore.ensureDownloaded(app, key)
+        }
         // The artist's titles in the library prove that Apple's artist of the same name is this one
         val titles = artist.songs.map { it.title } + artist.albums.map { it.title }
         appleArtJob = lifecycleScope.launch {
@@ -928,7 +957,16 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
         val videoUrl = art.videoUrl
         if (videoUrl != null) {
             art.background?.let { applyAppleColor(it) }
-            if (artistPlayer == null) startArtistVideo(videoUrl)
+            val key = videoKey
+            if (key != null) {
+                val app = requireContext().applicationContext
+                ArtistVideoStore.remember(app, key, videoUrl, art.background)
+                if (artistPlayer == null) {
+                    startArtistVideo(ArtistVideoStore.entry(app, key)?.url ?: videoUrl, key)
+                }
+            } else if (artistPlayer == null) {
+                startArtistVideo(videoUrl, null)
+            }
         }
     }
 
@@ -952,9 +990,11 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
         applyStatusBarAppearance(ColorUtils.calculateLuminance(background) > 0.45f)
     }
 
-    private fun startArtistVideo(url: String) {
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun startArtistVideo(url: String, key: String?) {
         val b = _binding ?: return
-        val player = ExoPlayer.Builder(requireContext().applicationContext).build()
+        val app = requireContext().applicationContext
+        val player = ExoPlayer.Builder(app).build()
         player.volume = 0f
         player.repeatMode = Player.REPEAT_MODE_ONE
         // A header does not need more than this, and less data is used
@@ -963,20 +1003,56 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
             .build()
         player.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
-                // The video fades in over the photo
+                // The video fades in over the photo (or over the saved first picture)
                 _binding?.artistVideo?.animate()?.alpha(1f)?.setDuration(HEADER_FADE_MS * 3)?.start()
+                if (key != null) captureArtistPoster(key, 0)
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // The saved address does not work any more: forget it so it is found again
+                if (key != null && error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+                    ArtistVideoStore.forget(app, key)
+                }
                 // The photo stays
                 releaseArtistVideo()
             }
         })
         b.artistVideo.player = player
-        player.setMediaItem(MediaItem.fromUri(url))
+        // The permanent cache: a video that was downloaded plays without any network
+        val item = MediaItem.fromUri(url)
+        if (url.contains(".m3u8")) {
+            player.setMediaSource(
+                HlsMediaSource.Factory(AlbumDetailsFragment.sharedCacheFactory(app))
+                    .createMediaSource(item)
+            )
+        } else {
+            player.setMediaItem(item)
+        }
         player.prepare()
         player.playWhenReady = isResumed
         artistPlayer = player
+    }
+
+    // Saves the video's first picture (once per artist) so the next opening starts with it.
+    // The picture can still be black right at the first frame, so it is tried a few times.
+    private fun captureArtistPoster(key: String, attempt: Int) {
+        val ctx = context?.applicationContext ?: return
+        if (ArtistVideoStore.hasPoster(ctx, key)) return
+        val textureView = _binding?.artistVideo?.videoSurfaceView as? TextureView ?: return
+        textureView.postDelayed({
+            if (_binding == null || textureView.width == 0 || textureView.height == 0) return@postDelayed
+            val bitmap = try { textureView.bitmap } catch (e: Exception) { null }
+            if (bitmap == null) {
+                if (attempt < POSTER_CAPTURE_ATTEMPTS) captureArtistPoster(key, attempt + 1)
+                return@postDelayed
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                val saved = ArtistVideoStore.savePoster(ctx, key, bitmap)
+                if (!saved && attempt < POSTER_CAPTURE_ATTEMPTS) {
+                    withContext(Dispatchers.Main) { captureArtistPoster(key, attempt + 1) }
+                }
+            }
+        }, if (attempt == 0) 100L else 500L)
     }
 
     private fun releaseArtistVideo() {
@@ -989,7 +1065,32 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
         artistPlayer = null
     }
 
+    /**
+     * The artist has a video saved on the device: the header opens with the video's first
+     * picture (and Apple's colour for it) straight from a local file, instead of waiting for the
+     * photo or the video. The video then fades in over it. Returns false when there is none.
+     */
+    private fun showStoredPoster(artist: Artist): Boolean {
+        val ctx = context?.applicationContext ?: return false
+        val key = ArtistVideoStore.keyFor(artist.name)
+        val entry = ArtistVideoStore.entry(ctx, key) ?: return false
+        if (!ArtistVideoStore.hasPoster(ctx, key)) return false
+        val maxSide = minOf((resources.displayMetrics.widthPixels * 3) / 2, MAX_IMAGE_SIDE_PX)
+        val poster = ArtistVideoStore.loadPoster(ctx, key, maxSide) ?: return false
+        entry.background?.let { appleVideoColor = it }
+        if (cachedBitmap === poster && hasExtractedColors && cachedGradientStops != null) {
+            binding.image.setImageBitmap(poster)
+            setColors(dominantBackgroundColor, cachedGradientStops!!)
+            view?.post { markHeaderReady() }
+            return true
+        }
+        cachedBitmap = poster
+        extractColorsAndApplyGradient(detailsViewModel.cacheKey, poster)
+        return true
+    }
+
     private fun loadArtistImage(artist: Artist) {
+        if (showStoredPoster(artist)) return
         if (cachedBitmap != null && hasExtractedColors && cachedGradientStops != null) {
             binding.image.setImageBitmap(cachedBitmap)
             setColors(dominantBackgroundColor, cachedGradientStops!!)
@@ -1121,7 +1222,6 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
         val secondaryForegroundColor = ColorUtils.setAlphaComponent(foregroundColor, 0xCC)
 
         binding.artistTitle.setTextColor(foregroundColor)
-        binding.text.setTextColor(secondaryForegroundColor)
 
         val toolbar = binding.toolbar
         val iconColor = ColorUtils.setAlphaComponent(foregroundColor, TOOLBAR_ICON_ALPHA)
@@ -1192,6 +1292,29 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
             GlassHelper.syncFill(host, backdrop, true, raiseContent = false)?.apply {
                 baseColor = backgroundColor
                 pageColor = backgroundColor // الزجاج بيحدد لون الخط من لون الصفحة نفسه
+                // Frosted look of Apple Music's round buttons: a clearer, lighter veil over the
+                // blurred page than the default pill (raise CIRCLE_GLASS_FILM_ALPHA for more).
+                val lightPage = ColorUtils.calculateLuminance(backgroundColor) > 0.45f
+                filmColor = ColorUtils.setAlphaComponent(
+                    Color.WHITE,
+                    if (lightPage) CIRCLE_GLASS_FILM_ALPHA_LIGHT else CIRCLE_GLASS_FILM_ALPHA
+                )
+                saturation = CIRCLE_GLASS_SATURATION
+                // Edge: one even thin line all the way round (Apple Music). The default rim is
+                // bright on top, dim in the middle and lit again at the bottom, with a sheen
+                // over the fill, which is the difference you see next to Apple's circles.
+                val density = resources.displayMetrics.density
+                val rimColor = if (lightPage) {
+                    ColorUtils.setAlphaComponent(Color.BLACK, CIRCLE_RIM_ALPHA_LIGHT)
+                } else {
+                    ColorUtils.setAlphaComponent(Color.WHITE, CIRCLE_RIM_ALPHA)
+                }
+                findViewWithTag<View>(GLASS_EDGE_TAG)?.background =
+                    android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(Color.TRANSPARENT)
+                        setStroke((CIRCLE_RIM_WIDTH_DP * density).toInt().coerceAtLeast(1), rimColor)
+                    }
             }
         }
         val bioHost = binding.fragmentArtistContent.biographyCardGlass.parent as? FrameLayout
@@ -1527,6 +1650,7 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
         appleArtJob = null
         releaseArtistVideo()
         appleVideoColor = null
+        videoKey = null
         super.onDestroyView()
         releaseStatusBar()
         navEntry = null
