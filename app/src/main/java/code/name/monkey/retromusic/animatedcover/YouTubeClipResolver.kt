@@ -31,6 +31,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
@@ -48,6 +49,8 @@ class YouTubeClipResolver private constructor(context: Context) {
         val itag: Int,
         val durationMs: Long,
         val expiresAtMs: Long,
+        /** Where the picture can be cut cleanly: the start of each of its segments, in ms. */
+        val cutsMs: List<Long>,
     ) {
         val expired get() = System.currentTimeMillis() > expiresAtMs - EXPIRY_MARGIN_MS
 
@@ -73,7 +76,7 @@ class YouTubeClipResolver private constructor(context: Context) {
         .callTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    /** Its own small cache: a few seconds of many videos, the oldest dropped first. */
+    /** Its own small cache: pieces of many videos, the oldest dropped first. */
     val cacheFactory: CacheDataSource.Factory by lazy {
         val cache = SimpleCache(
             File(app.cacheDir, "youtube_clips"),
@@ -136,8 +139,10 @@ class YouTubeClipResolver private constructor(context: Context) {
                     val clip = stream(videoId) ?: return@withLock null
                     prefs.edit().putString(
                         "s_$key",
-                        listOf(clip.expiresAtMs, clip.videoId, clip.itag, clip.durationMs, clip.url)
-                            .joinToString("\t"),
+                        listOf(
+                            clip.expiresAtMs, clip.videoId, clip.itag, clip.durationMs,
+                            clip.cutsMs.joinToString(","), clip.url,
+                        ).joinToString("\t"),
                     ).apply()
                     synchronized(memo) { memo.clear() }
                     diag("found a video")
@@ -291,7 +296,46 @@ class YouTubeClipResolver private constructor(context: Context) {
             itag = best.optInt("itag"),
             durationMs = best.optString("approxDurationMs").toLongOrNull() ?: 0L,
             expiresAtMs = System.currentTimeMillis() + lifetime * 1000,
+            cutsMs = segmentStarts(best),
         )
+    }
+
+    /**
+     * The start times of the stream's segments, read from its index (the "sidx" box). Each one
+     * begins with a key frame. Empty when it cannot be read.
+     */
+    private fun segmentStarts(format: JSONObject): List<Long> {
+        return try {
+            val range = format.optJSONObject("indexRange") ?: return emptyList()
+            val request = Request.Builder().url(format.optString("url"))
+                .header("User-Agent", PLAYER_UA)
+                .header("Range", "bytes=${range.optString("start").toLong()}-${range.optString("end").toLong()}")
+                .build()
+            val bytes = client.newCall(request).execute().use { response ->
+                // anything but a partial answer would be the whole video
+                if (response.code != 206) return emptyList()
+                response.body!!.bytes()
+            }
+            val box = ByteBuffer.wrap(bytes)
+            box.int // size
+            if (box.int != SIDX) return emptyList()
+            val version = box.int ushr 24
+            box.int // reference id
+            val timescale = box.int.toLong() and 0xFFFFFFFFL
+            if (version == 0) box.position(box.position() + 8) else box.position(box.position() + 16)
+            box.short // reserved
+            val count = box.short.toInt() and 0xFFFF
+            var time = 0L
+            List(count) {
+                val start = time * 1000 / timescale
+                box.int // size of the segment
+                time += box.int.toLong() and 0xFFFFFFFFL
+                box.int // key frame info
+                start
+            }
+        } catch (e: Exception) {
+            emptyList() // the pieces are then cut anywhere
+        }
     }
 
     private fun playerContext(visitor: String?): JSONObject {
@@ -335,13 +379,14 @@ class YouTubeClipResolver private constructor(context: Context) {
     private fun readCache(key: String): Peek {
         val now = System.currentTimeMillis()
         val stream = prefs.getString("s_$key", null)?.split('\t')
-        if (stream != null && stream.size == 5) {
+        if (stream != null && stream.size == 6) {
             val clip = Clip(
                 videoId = stream[1],
-                url = stream[4],
+                url = stream[5],
                 itag = stream[2].toIntOrNull() ?: 0,
                 durationMs = stream[3].toLongOrNull() ?: 0L,
                 expiresAtMs = stream[0].toLongOrNull() ?: 0L,
+                cutsMs = stream[4].split(',').mapNotNull { it.toLongOrNull() },
             )
             if (!clip.expired) return Peek.Found(clip)
         }
@@ -374,7 +419,8 @@ class YouTubeClipResolver private constructor(context: Context) {
         private const val DIAG_KEY = "diag"
         private const val MAX_ENTRIES = 500
         private const val MAX_HEIGHT = 1080
-        private const val CACHE_BYTES = 150L * 1024 * 1024
+        private const val SIDX = 0x73696478
+        private const val CACHE_BYTES = 300L * 1024 * 1024
         private const val MISSING_TTL_MS = 3L * 24 * 60 * 60 * 1000
         private const val EXPIRY_MARGIN_MS = 10L * 60 * 1000
 

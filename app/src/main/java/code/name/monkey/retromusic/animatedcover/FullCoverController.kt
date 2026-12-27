@@ -837,9 +837,13 @@ class FullCoverController(
     }
 
     private fun startPlayer(target: Content) {
-        // Small buffers: the clip is short, muted and looped.
+        // Small buffers: the clip is short, muted and looped. The YouTube pieces are loaded well
+        // ahead, so the next one is ready before the one on screen ends.
+        val pieces = sourceOf(target.video.albumId) == VideoSource.YOUTUBE
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(2_000, 10_000, 500, 1_000)
+            .setBufferDurationsMs(
+                if (pieces) 25_000 else 2_000, if (pieces) 30_000 else 10_000, 500, 1_000
+            )
             .build()
         // A fresh player for every video: a late event from the previous one can never be
         // mistaken for the new video's first frame.
@@ -895,23 +899,51 @@ class FullCoverController(
     }
 
     /**
-     * A few short pieces of a music video, played round and round. The same song always gets the
-     * same pieces, so they come from the cache the next time.
+     * A few pieces of a music video, played round and round. The same song always gets the same
+     * pieces, so they come from the cache the next time. A piece begins and ends where the stream
+     * can be cut cleanly: starting anywhere else makes the decoder work through the frames before
+     * it first, and the picture freezes between two pieces.
      */
     private fun youtubeClips(clip: YouTubeClipResolver.Clip): List<MediaSource> {
         val item = MediaItem.Builder().setUri(clip.url).setCustomCacheKey(clip.cacheKey).build()
         val factory = ProgressiveMediaSource.Factory(youtubeResolver.cacheFactory)
-        // skip the opening and the end credits
-        val first = clip.durationMs / 10
-        val last = clip.durationMs * 85 / 100 - CLIP_MS
-        if (last <= first) return listOf(factory.createMediaSource(item))
-        val random = Random(clip.videoId.hashCode())
-        return List(CLIP_COUNT) {
-            val start = random.nextLong(first, last)
+        val pieces = clipRanges(clip)
+        if (pieces.isEmpty()) return listOf(factory.createMediaSource(item))
+        return pieces.map { (start, end) ->
             ClippingMediaSource(
-                factory.createMediaSource(item), start * 1000, (start + CLIP_MS) * 1000
+                factory.createMediaSource(item), start * 1000, end * 1000,
+                /* enableInitialDiscontinuity= */ false,
+                /* allowDynamicClippingUpdates= */ false,
+                /* relativeToDefaultPosition= */ false,
             )
         }
+    }
+
+    /** Up to [CLIP_COUNT] pieces (start to end, in ms) of about [CLIP_MS], none overlapping. */
+    private fun clipRanges(clip: YouTubeClipResolver.Clip): List<Pair<Long, Long>> {
+        // skip the opening and the end credits
+        val first = clip.durationMs / 10
+        val last = clip.durationMs * 85 / 100
+        if (last - first <= CLIP_MS) return emptyList()
+        val random = Random(clip.videoId.hashCode())
+        val cuts = clip.cutsMs
+        val candidates = if (cuts.isEmpty()) {
+            List(CLIP_COUNT * 4) {
+                val start = random.nextLong(first, last - CLIP_MS)
+                start to start + CLIP_MS
+            }
+        } else {
+            cuts.filter { it >= first }.mapNotNull { start ->
+                val end = cuts.firstOrNull { it >= start + CLIP_MS - CUT_SLACK_MS }
+                if (end == null || end > last) null else start to end
+            }.shuffled(random)
+        }
+        val chosen = ArrayList<Pair<Long, Long>>()
+        for (piece in candidates) {
+            if (chosen.size == CLIP_COUNT) break
+            if (chosen.none { piece.first < it.second && it.first < piece.second }) chosen.add(piece)
+        }
+        return chosen
     }
 
     private fun onVideoFailed(target: Content, error: PlaybackException) {
@@ -1368,7 +1400,9 @@ class FullCoverController(
         /** Height / width of the area a YouTube video fills. */
         private const val YOUTUBE_AREA_RATIO = 4f / 3f
         private const val CLIP_COUNT = 4
-        private const val CLIP_MS = 3_000L
+        private const val CLIP_MS = 10_000L
+        // segments are about 5s long, not exactly: two of them may fall a little short
+        private const val CUT_SLACK_MS = 500L
 
         // The keys of the videos of one song: negative, so they never meet an album id (>= 0) or -1.
         // Even offsets are Spotify, odd ones YouTube.
