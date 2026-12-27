@@ -75,14 +75,10 @@ object SearchReveal {
                 outline.setRoundRect(current, radius)
         }
         page.clipToOutline = true
-        // looks like the bar itself while it is small, and shows its edge on a black theme
+        // looks like the bar itself while it is small
         val accent = page.context.accentColor()
         val pill = GradientDrawable().apply {
             setColor(ColorUtils.compositeColors(ColorUtils.setAlphaComponent(accent, 31), surface))
-            setStroke(
-                (page.resources.displayMetrics.density * 1.5f).toInt(),
-                ColorUtils.setAlphaComponent(accent, 150)
-            )
         }
         page.overlay.add(pill)
 
@@ -103,7 +99,7 @@ object SearchReveal {
         page.alpha = 1f
         val animator = if (opening) ValueAnimator.ofFloat(0f, 1f) else ValueAnimator.ofFloat(1f, 0f)
         running = animator
-        animator.duration = 260
+        animator.duration = if (opening) 360 else 260
         animator.interpolator = DecelerateInterpolator(1.5f)
         animator.addUpdateListener { step(it.animatedValue as Float) }
         animator.addListener(object : AnimatorListenerAdapter() {
