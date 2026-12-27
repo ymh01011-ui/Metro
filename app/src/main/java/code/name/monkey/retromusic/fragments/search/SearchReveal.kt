@@ -3,7 +3,6 @@ package code.name.monkey.retromusic.fragments.search
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
-import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
@@ -49,7 +48,9 @@ object SearchReveal {
         val tint = ColorDrawable(
             ColorUtils.setAlphaComponent(page.context.accentColor(), 30)
         )
-        page.foreground = tint
+        // (an overlay, not a foreground: that needs Android 6)
+        tint.setBounds(0, 0, page.width, page.height)
+        page.overlay.add(tint)
         ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 240
             interpolator = DecelerateInterpolator(1.6f)
@@ -68,7 +69,7 @@ object SearchReveal {
                 override fun onAnimationEnd(animation: Animator) {
                     page.clipToOutline = false
                     page.outlineProvider = ViewOutlineProvider.BACKGROUND
-                    page.foreground = ColorDrawable(Color.TRANSPARENT)
+                    page.overlay.remove(tint)
                 }
             })
             // after the navigator's own fade-in has started, so that it can be stopped

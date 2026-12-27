@@ -58,8 +58,12 @@ class RealSearchRepository(
     private var building: Deferred<Index>? = null
 
     /** (Re)reads the library in the background; the previous copy keeps answering meanwhile. */
+    fun prepare() {
+        pending()
+    }
+
     @Synchronized
-    fun prepare(): Deferred<Index> {
+    private fun pending(): Deferred<Index> {
         building?.takeIf { it.isActive }?.let { return it }
         return scope.async { build().also { ready = it } }.also { building = it }
     }
@@ -84,7 +88,7 @@ class RealSearchRepository(
     suspend fun searchAll(context: Context, query: String?, filter: Filter): MutableList<Any> {
         val results = mutableListOf<Any>()
         if (query.isNullOrBlank()) return results
-        val index = ready?.takeIf { it.songs.isNotEmpty() } ?: prepare().await()
+        val index = ready?.takeIf { it.songs.isNotEmpty() } ?: pending().await()
 
         fun <T : Any> section(title: Int, wanted: Filter, items: List<T>, name: (T) -> String) {
             if (filter != wanted && filter != Filter.NO_FILTER) return
