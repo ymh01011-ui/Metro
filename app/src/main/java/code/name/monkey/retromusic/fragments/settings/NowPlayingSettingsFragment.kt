@@ -23,7 +23,6 @@ import code.name.monkey.retromusic.*
 import code.name.monkey.retromusic.animatedcover.SpotifyCanvasResolver
 import code.name.monkey.retromusic.animatedcover.VideoSource
 import code.name.monkey.retromusic.animatedcover.VideoSources
-import code.name.monkey.retromusic.animatedcover.YouTubeClipResolver
 import code.name.monkey.retromusic.preferences.VideoSourcesDialog
 import code.name.monkey.retromusic.lyrics.translate.LyricsTranslator
 import code.name.monkey.retromusic.lyrics.translate.TranslationKeysDialog
@@ -85,10 +84,6 @@ class NowPlayingSettingsFragment : AbsSettingsFragment(),
         if (VideoSource.SPOTIFY in active) {
             SpotifyCanvasResolver.get(context).lastDiagnostic()?.takeIf { it.isNotBlank() }
                 ?.let { lines += "Spotify: $it" }
-        }
-        if (VideoSource.YOUTUBE in active) {
-            YouTubeClipResolver.get(context).lastDiagnostic()?.takeIf { it.isNotBlank() }
-                ?.let { lines += "YouTube: $it" }
         }
         preference.summary = lines.joinToString("\n")
     }

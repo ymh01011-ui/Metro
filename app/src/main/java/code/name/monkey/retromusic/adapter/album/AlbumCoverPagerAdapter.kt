@@ -26,6 +26,8 @@ import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.activities.MainActivity
+import code.name.monkey.retromusic.animatedcover.CoverChoiceStore
+import code.name.monkey.retromusic.fragments.player.blur.BlurPlayerFragment
 import code.name.monkey.retromusic.fragments.AlbumCoverStyle
 import code.name.monkey.retromusic.fragments.NowPlayingScreen.*
 import code.name.monkey.retromusic.fragments.base.goToLyrics
@@ -108,7 +110,14 @@ class AlbumCoverPagerAdapter(
             savedInstanceState: Bundle?
         ): View? {
             val view = inflater.inflate(getLayoutWithPlayerTheme(), container, false)
-            // Blur player: tapping the cover does nothing (lyrics live in the player itself)
+            // Blur player: tapping the cover does nothing (lyrics live in the player itself),
+            // pressing and holding it opens the cover picker
+            if (PreferenceUtil.nowPlayingScreen == Blur) {
+                view.setOnLongClickListener {
+                    (parentFragment as? BlurPlayerFragment)?.openCoverPicker(song)
+                    true
+                }
+            }
             if (PreferenceUtil.nowPlayingScreen != Blur) {
                 view.setOnClickListener {
                     if (mainActivity.getBottomSheetBehavior().state == STATE_EXPANDED) {
@@ -169,12 +178,22 @@ class AlbumCoverPagerAdapter(
             colorReceiver = null
         }
 
+        /** The cover picked for [songId] changed. */
+        fun reloadIfShowing(songId: Long) {
+            if (::song.isInitialized && song.id == songId) {
+                view?.findViewById<ImageView>(R.id.player_image)?.let { loadAlbumCover(it) }
+            }
+        }
+
         private fun loadAlbumCover(albumCover: ImageView) {
+            val picked = if (PreferenceUtil.nowPlayingScreen == Blur) {
+                CoverChoiceStore.coverFile(requireContext(), song.id)
+            } else null
             Glide.with(this)
                 .asBitmapPalette()
                 .songCoverOptions(song)
                 //.checkIgnoreMediaStore()
-                .load(RetroGlideExtension.getSongModel(song))
+                .load(picked ?: RetroGlideExtension.getSongModel(song))
                 .dontAnimate()
                 .into(object : RetroMusicColoredTarget(albumCover) {
                     override fun onColorReady(colors: MediaNotificationProcessor) {

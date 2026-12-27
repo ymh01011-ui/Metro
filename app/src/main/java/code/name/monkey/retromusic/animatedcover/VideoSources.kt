@@ -6,7 +6,6 @@ import androidx.preference.PreferenceManager
 /** The places the Blur player can take its video cover from. */
 enum class VideoSource(val prefKey: String, val enabledByDefault: Boolean, val label: String) {
     SPOTIFY("spotify_canvas_enabled", false, "Spotify Canvas"),
-    YOUTUBE("youtube_canvas_enabled", false, "YouTube"),
     APPLE("animated_cover_enabled", true, "Apple Music");
 }
 

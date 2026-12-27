@@ -589,4 +589,13 @@
     <string name="pref_karaoke_model_quality">جودة عالية (أبطأ ويحتاج موبايل قوي)</string>
     <string name="pref_title_karaoke_sync">توقيت الكلمات في الكاريوكي (ms)</string>
     <string name="pref_summary_karaoke_sync">الكلمات متأخرة: زوّد الرقم. الكلمات سابقة: قلّله. بيأثر على تشغيل الكاريوكي بس.</string>
+    <string name="cover_picker_title">اختار الغلاف</string>
+    <string name="cover_picker_hint">دوس عشان تختار. دوس مطولًا على اللي رفعته عشان تمسحه.</string>
+    <string name="cover_picker_original">الأصلية</string>
+    <string name="cover_picker_video_of">فيديو %1$s</string>
+    <string name="cover_picker_mine">اللي رفعته</string>
+    <string name="cover_picker_add">أضف صورة أو فيديو</string>
+    <string name="cover_picker_remove">تمسح اللي رفعته؟</string>
+    <string name="cover_picker_too_long">الفيديو أطول من الأغنية</string>
+    <string name="cover_picker_failed">مقدرتش أستخدم الملف ده</string>
 </resources>

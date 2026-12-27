@@ -48,6 +48,8 @@ import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import code.name.monkey.appthemehelper.util.ToolbarContentTintHelper
+import code.name.monkey.retromusic.adapter.album.AlbumCoverPagerAdapter
+import code.name.monkey.retromusic.animatedcover.CoverChoiceStore
 import code.name.monkey.retromusic.animatedcover.FullCoverController
 import code.name.monkey.retromusic.animatedcover.VideoSource
 import code.name.monkey.retromusic.animatedcover.VideoSources
@@ -112,9 +114,8 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         // Where Apple's video cover ends (fraction of the screen height, see fragment_blur.xml).
         // A Spotify Canvas instead keeps its own shape and fades as described in updateCanvasFade.
         const val FULL_COVER_BOTTOM = 0.575f
-        // The bottom fade of the Apple and YouTube videos
+        // The bottom fade of the Apple video
         const val DEFAULT_FADE_DP = 200f
-        const val YOUTUBE_FADE_DP = 160f
 
         // How strong the player colour is over a Canvas behind the title and the progress bar
         const val CANVAS_TINT = 0.8f
@@ -208,6 +209,27 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         setUpCircleButtons()
         binding.playerToolbar.drawAboveSystemBars()
         setUpFullCover()
+        childFragmentManager.setFragmentResultListener(
+            CoverPickerDialog.REQUEST_KEY, viewLifecycleOwner
+        ) { _, result -> onCoverChoiceChanged(result.getLong(CoverPickerDialog.RESULT_SONG_ID)) }
+    }
+
+    /** Long press on the cover: the picker with all the looks this song can have. */
+    fun openCoverPicker(song: Song) {
+        if (!sheetOpen || queueMode || childFragmentManager.isStateSaved) return
+        if (childFragmentManager.findFragmentByTag(CoverPickerDialog.TAG) != null) return
+        CoverPickerDialog.newInstance(song).show(childFragmentManager, CoverPickerDialog.TAG)
+    }
+
+    private fun onCoverChoiceChanged(songId: Long) {
+        childFragmentManager.fragments
+            .filterIsInstance<AlbumCoverPagerAdapter.AlbumCoverFragment>()
+            .forEach { it.reloadIfShowing(songId) }
+        val current = MusicPlayerRemote.currentSong
+        if (current.id != songId) return
+        fullCover?.refresh(current)
+        liquidSongId = -1L
+        updateBlur()
     }
 
     // The karaoke button of the lyrics (portrait only, like the translate button)
@@ -250,7 +272,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     private var videoSource: VideoSource? = null
     private var videoRatio: Float? = null
 
-    /** A Spotify Canvas (its own shape) or a YouTube video (3:4) starts at the top, full width. */
+    /** A Spotify Canvas or an upload (their own shape) starts at the top, full width. */
     private fun applyCanvasLayout() {
         val b = _binding ?: return
         val guideline = b.fullCoverBottomGuideline ?: return
@@ -268,8 +290,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             updateCanvasFade(root)
         } else {
             container.setFadeStops(null, null)
-            val fade = if (videoSource == VideoSource.YOUTUBE) YOUTUBE_FADE_DP else DEFAULT_FADE_DP
-            if (container.fadeHeightDp != fade) container.fadeHeightDp = fade
+            if (container.fadeHeightDp != DEFAULT_FADE_DP) container.fadeHeightDp = DEFAULT_FADE_DP
         }
     }
 
@@ -357,8 +378,8 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         val isCanvas = colorVideoSource == VideoSource.SPOTIFY
         val containerH = when (colorVideoSource) {
             // a Canvas is as tall as its own shape makes it at full width
-            VideoSource.SPOTIFY -> (w * fh / fw.toFloat()).coerceAtMost(h.toFloat())
-            VideoSource.YOUTUBE -> (w * 4f / 3f).coerceAtMost(h.toFloat())
+            VideoSource.SPOTIFY ->
+                (w * fh / fw.toFloat()).coerceAtLeast(w * 4f / 3f).coerceAtMost(h.toFloat())
             else -> h * FULL_COVER_BOTTOM
         }
         val scale = max(w.toFloat() / fw, containerH / fh)
@@ -1176,7 +1197,10 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         liquidTarget = target
         Glide.with(this)
             .asBitmap()
-            .load(RetroGlideExtension.getSongModel(song))
+            .load(
+                CoverChoiceStore.coverFile(requireContext(), song.id)
+                    ?: RetroGlideExtension.getSongModel(song)
+            )
             .into(target)
     }
 
