@@ -114,7 +114,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         // How strong the player colour is over a Canvas behind the title and the progress bar
         const val CANVAS_TINT = 0.8f
         // The colour starts this far above the song title and reaches CANVAS_TINT at the progress bar
-        const val CANVAS_FADE_ABOVE_TITLE_DP = 12f
+        const val CANVAS_FADE_ABOVE_TITLE_DP = 96f
         // Points used to draw the smooth ramp into the solid colour
         const val CANVAS_RAMP_STEPS = 16
 
