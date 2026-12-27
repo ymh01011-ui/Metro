@@ -35,6 +35,7 @@ import code.name.monkey.retromusic.util.DensityUtil
 import code.name.monkey.retromusic.util.PreferenceUtil
 import code.name.monkey.retromusic.util.logD
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -149,6 +150,7 @@ class LibraryViewModel(
     fun search(query: String?, filter: Filter) =
         viewModelScope.launch(IO) {
             val result = repository.search(query, filter)
+            ensureActive() // a newer letter was typed meanwhile
             searchResults.postValue(result)
         }
 

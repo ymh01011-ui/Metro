@@ -39,8 +39,9 @@ import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.shape.MaterialShapeDrawable
 import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.transition.MaterialFadeThrough
 import kotlinx.coroutines.Job
+import org.koin.android.ext.android.inject
+import code.name.monkey.retromusic.repository.RealSearchRepository
 import net.yslibrary.android.keyboardvisibilityevent.KeyboardVisibilityEvent
 import java.util.*
 
@@ -58,14 +59,15 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
     private var query: String? = null
 
     private var job: Job? = null
+    private val searchRepository: RealSearchRepository by inject()
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        enterTransition = MaterialFadeThrough().addTarget(view)
-        reenterTransition = MaterialFadeThrough().addTarget(view)
         _binding = FragmentSearchBinding.bind(view)
         mainActivity.setSupportActionBar(binding.toolbar)
         libraryViewModel.clearSearchResult()
+        searchRepository.prepare()
+        if (!isHidden) SearchReveal.play(view)
         setupRecyclerView()
 
         binding.voiceSearch.setOnClickListener { startMicSearch() }
@@ -78,6 +80,8 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
                 if (!it.isNullOrEmpty())
                     search(it.toString())
                 else {
+                    job?.cancel()
+                    searchAdapter.swapDataSet(listOf())
                     TransitionManager.beginDelayedTransition(binding.appBarLayout)
                     binding.voiceSearch.isVisible = true
                     binding.clearText.isGone = true
@@ -99,10 +103,6 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
             showData(it)
         }
         setupChips()
-        postponeEnterTransition()
-        view.doOnPreDraw {
-            startPostponedEnterTransition()
-        }
         libraryViewModel.getFabMargin().observe(viewLifecycleOwner) {
             binding.keyboardPopup.updateLayoutParams<ViewGroup.MarginLayoutParams> {
                 bottomMargin = it
@@ -183,7 +183,8 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
         searchAdapter.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
             override fun onChanged() {
                 super.onChanged()
-                binding.empty.isVisible = searchAdapter.itemCount < 1
+                binding.empty.isVisible =
+                    searchAdapter.itemCount < 1 && !binding.searchView.text.isNullOrBlank()
             }
         })
         binding.recyclerView.apply {
@@ -252,6 +253,8 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         if (!hidden && _binding != null) {
+            SearchReveal.play(requireView())
+            searchRepository.prepare()
             if (binding.searchView.text.isNullOrEmpty()) binding.searchView.focusAndShowKeyboard()
         }
     }

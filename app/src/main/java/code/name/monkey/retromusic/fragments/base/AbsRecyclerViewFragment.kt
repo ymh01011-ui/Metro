@@ -190,6 +190,7 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
 
         // الضغط على الشريط -> البحث (نفس وجهة أيقونة البحث القديمة)
         bar.setOnClickListener {
+            code.name.monkey.retromusic.fragments.search.SearchReveal.from(bar)
             findNavController().navigate(R.id.action_search, null, navOptions)
         }
 

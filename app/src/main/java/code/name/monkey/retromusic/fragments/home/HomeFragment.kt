@@ -534,6 +534,7 @@ class HomeFragment :
         // Tap anywhere on the pill -> search (same destination the old search icon used)
         binding.searchBar.setOnClickListener {
             openedSearch = true
+            code.name.monkey.retromusic.fragments.search.SearchReveal.from(binding.searchBar)
             findNavController().navigate(R.id.action_search, null, navOptions)
         }
 

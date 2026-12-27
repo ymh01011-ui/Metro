@@ -197,6 +197,13 @@
         <item name="chipEndPadding">10dp</item>
         <item name="chipMinHeight">40dp</item>
         <item name="chipStartPadding">10dp</item>
+        <item name="shapeAppearanceOverlay">@style/SearchChipShape</item>
+        <item name="chipStrokeWidth">1dp</item>
+        <item name="chipStrokeColor">@color/search_chip_stroke</item>
+    </style>
+
+    <style name="SearchChipShape" parent="">
+        <item name="cornerSize">50%</item>
     </style>
     <!--Bottom Sheet Dialog Style-->
     <style name="BottomSheetDialogStyle" parent="Theme.Design.BottomSheetDialog">

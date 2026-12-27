@@ -23,7 +23,16 @@ import code.name.monkey.retromusic.model.Artist
 import code.name.monkey.retromusic.model.Genre
 import code.name.monkey.retromusic.model.Song
 import code.name.monkey.retromusic.util.PreferenceUtil
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 
+/**
+ * Searches a copy of the library kept in memory. Reading MediaStore for every typed letter
+ * (and every genre one by one) took seconds; filtering lists takes milliseconds.
+ */
 class RealSearchRepository(
     private val songRepository: SongRepository,
     private val albumRepository: AlbumRepository,
@@ -31,86 +40,66 @@ class RealSearchRepository(
     private val roomRepository: RoomRepository,
     private val genreRepository: GenreRepository,
 ) {
+    private class Index(
+        val songs: List<Song>,
+        val artists: List<Artist>,
+        val albums: List<Album>,
+        val albumArtists: List<Artist>,
+        val genres: List<Genre>,
+        val playlists: List<PlaylistWithSongs>,
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var ready: Index? = null
+
+    @Volatile
+    private var building: Deferred<Index>? = null
+
+    /** (Re)reads the library in the background; the previous copy keeps answering meanwhile. */
+    @Synchronized
+    fun prepare(): Deferred<Index> {
+        building?.takeIf { it.isActive }?.let { return it }
+        return scope.async { build().also { ready = it } }.also { building = it }
+    }
+
+    private suspend fun build(): Index {
+        // the parts don't depend on each other, so they are read side by side
+        val songs = scope.async { songRepository.songs() }
+        val artists = scope.async {
+            if (PreferenceUtil.multiArtistsEnabled) artistRepository.multiArtists()
+            else artistRepository.artists()
+        }
+        val albums = scope.async { albumRepository.albums() }
+        val albumArtists = scope.async { artistRepository.albumArtists() }
+        val genres = scope.async { genreRepository.genres() }
+        val playlists = scope.async { roomRepository.playlistWithSongs() }
+        return Index(
+            songs.await(), artists.await(), albums.await(),
+            albumArtists.await(), genres.await(), playlists.await()
+        )
+    }
+
     suspend fun searchAll(context: Context, query: String?, filter: Filter): MutableList<Any> {
         val results = mutableListOf<Any>()
-        if (query.isNullOrEmpty()) return results
-        query.let { searchString ->
+        if (query.isNullOrBlank()) return results
+        val index = ready?.takeIf { it.songs.isNotEmpty() } ?: prepare().await()
 
-            /** Songs **/
-            val songs: List<Song> = if (filter == Filter.SONGS || filter == Filter.NO_FILTER) {
-                songRepository.songs(searchString)
-            } else {
-                emptyList()
-            }
-            if (songs.isNotEmpty()) {
-                results.add(context.resources.getString(R.string.songs))
-                results.addAll(songs)
-            }
-
-            /** Artists **/
-            val artists: List<Artist> =
-                if (filter == Filter.ARTISTS || filter == Filter.NO_FILTER) {
-                    if (PreferenceUtil.multiArtistsEnabled) {
-                        artistRepository.multiArtists(searchString)
-                    } else {
-                        artistRepository.artists(searchString)
-                    }
-                } else {
-                    emptyList()
-                }
-            if (artists.isNotEmpty()) {
-                results.add(context.resources.getString(R.string.artists))
-                results.addAll(artists)
-            }
-
-            /** Albums **/
-            val albums: List<Album> = if (filter == Filter.ALBUMS || filter == Filter.NO_FILTER) {
-                albumRepository.albums(searchString)
-            } else {
-                emptyList()
-            }
-            if (albums.isNotEmpty()) {
-                results.add(context.resources.getString(R.string.albums))
-                results.addAll(albums)
-            }
-
-            /** Album-Artists **/
-            val albumArtists: List<Artist> =
-                if (filter == Filter.ALBUM_ARTISTS || filter == Filter.NO_FILTER) {
-                    artistRepository.albumArtists(searchString)
-                } else {
-                    emptyList()
-                }
-            if (albumArtists.isNotEmpty()) {
-                results.add(context.resources.getString(R.string.album_artist))
-                results.addAll(albumArtists)
-            }
-
-            /** Genres **/
-            val genres: List<Genre> = if (filter == Filter.GENRES || filter == Filter.NO_FILTER) {
-                genreRepository.genres(query)
-            } else {
-                emptyList()
-            }
-            if (genres.isNotEmpty()) {
-                results.add(context.resources.getString(R.string.genres))
-                results.addAll(genres)
-            }
-
-            /** Playlists **/
-            val playlist: List<PlaylistWithSongs> =
-                if (filter == Filter.PLAYLISTS || filter == Filter.NO_FILTER) {
-                    roomRepository.playlistWithSongs().filter { playlist ->
-                        playlist.playlistEntity.playlistName.lowercase().contains(searchString.lowercase())
-                    }
-                } else {
-                    emptyList()
-                }
-
-            if (playlist.isNotEmpty()) {
-                results.add(context.getString(R.string.playlists))
-                results.addAll(playlist)
-            }
+        fun <T : Any> section(title: Int, wanted: Filter, items: List<T>, name: (T) -> String) {
+            if (filter != wanted && filter != Filter.NO_FILTER) return
+            val found = items.filter { name(it).contains(query, ignoreCase = true) }
+            if (found.isEmpty()) return
+            results.add(context.getString(title))
+            results.addAll(found)
+        }
+        section(R.string.songs, Filter.SONGS, index.songs) { it.title }
+        section(R.string.artists, Filter.ARTISTS, index.artists) { it.name }
+        section(R.string.albums, Filter.ALBUMS, index.albums) { it.title }
+        section(R.string.album_artist, Filter.ALBUM_ARTISTS, index.albumArtists) { it.name }
+        section(R.string.genres, Filter.GENRES, index.genres) { it.name }
+        section(R.string.playlists, Filter.PLAYLISTS, index.playlists) {
+            it.playlistEntity.playlistName
         }
         return results
     }
