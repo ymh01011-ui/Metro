@@ -190,11 +190,8 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
 
         // الضغط على الشريط -> البحث (نفس وجهة أيقونة البحث القديمة)
         bar.setOnClickListener {
-            val nav = findNavController()
-            val options = navOptions
-            code.name.monkey.retromusic.fragments.search.SearchReveal.open(bar) {
-                nav.navigate(R.id.action_search, null, options)
-            }
+            code.name.monkey.retromusic.fragments.search.SearchReveal.from(bar)
+            findNavController().navigate(R.id.action_search, null, navOptions)
         }
 
         // الهامبرغر يفتح الدراور

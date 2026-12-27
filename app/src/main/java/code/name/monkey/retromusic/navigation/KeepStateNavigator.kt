@@ -16,6 +16,7 @@ import androidx.navigation.NavGraph
 import androidx.navigation.NavOptions
 import androidx.navigation.Navigator
 import androidx.navigation.fragment.FragmentNavigator
+import code.name.monkey.retromusic.fragments.search.SearchReveal
 import code.name.monkey.retromusic.R
 
 /**
@@ -44,6 +45,10 @@ class KeepStateNavigator(
     private val lateRemovals = LinkedHashSet<String>()
     private var pendingPopAnim: IntArray? = null
     private var pendingTabSwitch = false
+
+    // The search page opened from a search bar, and the page it grew over
+    private var revealed: Fragment? = null
+    private var underTag: String? = null
     private val handler = Handler(Looper.getMainLooper())
     private val applyPop = Runnable {
         val top = state.backStack.value.lastOrNull() ?: return@Runnable
@@ -161,9 +166,22 @@ class KeepStateNavigator(
         val target = existing
             ?: create(entry.destination as FragmentNavigator.Destination, entry.arguments)
 
+        SearchReveal.finish()
+        // Opening search from its bar: it grows over the current page, which stays still
+        val under = if (entry.destination.id == R.id.action_search && SearchReveal.pending) {
+            (fragmentManager.fragments.filter { it.id == containerId } + fragments.values)
+                .firstOrNull { it !== target && it.isAdded && !it.isHidden }
+        } else null
+        // Going back to that page: search shrinks over it
+        val closing = revealed?.takeIf {
+            it !== target && tag == underTag && !it.isHidden &&
+                it.view?.let { page -> SearchReveal.opened(page) } == true
+        }
+        val still = under != null || closing != null
+
         val transaction = fragmentManager.beginTransaction()
             .setReorderingAllowed(true)
-            .setCustomAnimations(enter, exit)
+            .setCustomAnimations(if (still) 0 else enter, if (still) 0 else exit)
 
         // Pages popped now are only HIDDEN here, with their back animation, and removed a little
         // later: a page that is removed while another is shown is drawn by FragmentManager under
@@ -185,7 +203,7 @@ class KeepStateNavigator(
         }
         pendingRemovals.clear()
         for (gone in popped) {
-            find(gone)?.let {
+            find(gone)?.takeIf { it !== closing }?.let {
                 // Its own transitions would run on top of the page's own back animation
                 it.clearTransitions()
                 transaction.hide(it).setMaxLifecycle(it, Lifecycle.State.STARTED)
@@ -199,7 +217,10 @@ class KeepStateNavigator(
 
         val others = (fragmentManager.fragments.filter { it.id == containerId } + fragments.values)
             .distinct()
-            .filter { it !== target && it.tag !in removing && it.tag !in popped }
+            .filter {
+                it !== target && it !== under && it !== closing &&
+                    it.tag !in removing && it.tag !in popped
+            }
         for (other in others) {
             if (find(other.tag ?: continue) !== other) continue
             other.clearTransitions()
@@ -220,12 +241,39 @@ class KeepStateNavigator(
                 target.view?.let { ViewCompat.requestApplyInsets(it) }
             }
         }
-        if (fadeIn) {
+        if (fadeIn && !still) {
             transaction.runOnCommit { target.view?.fadeIn() }
         }
         transaction.setMaxLifecycle(target, Lifecycle.State.RESUMED)
             .setPrimaryNavigationFragment(target)
-            .commit()
+        if (under != null) {
+            revealed = target
+            underTag = under.tag
+            transaction.setMaxLifecycle(under, Lifecycle.State.STARTED)
+            transaction.runOnCommit {
+                target.view?.let { page -> SearchReveal.open(page) { hidePage(under) } }
+            }
+        }
+        if (closing != null) {
+            revealed = null
+            transaction.setMaxLifecycle(closing, Lifecycle.State.STARTED)
+            transaction.runOnCommit {
+                val page = closing.view
+                if (page == null) hidePage(closing)
+                else SearchReveal.close(page) { hidePage(closing) }
+            }
+        }
+        transaction.commit()
+    }
+
+    /** Hides a page that stayed visible while search grew or shrank over it. */
+    private fun hidePage(page: Fragment) {
+        // later: the animation may end while a transaction is being run
+        handler.post {
+            if (fragmentManager.isStateSaved || !page.isAdded) return@post
+            if (page === fragmentManager.primaryNavigationFragment) return@post
+            fragmentManager.beginTransaction().setReorderingAllowed(true).hide(page).commit()
+        }
     }
 
     /** Removes the popped pages that were hidden with their back animation. */

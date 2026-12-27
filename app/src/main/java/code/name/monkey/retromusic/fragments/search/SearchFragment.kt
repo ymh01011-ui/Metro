@@ -66,6 +66,7 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
         _binding = FragmentSearchBinding.bind(view)
         mainActivity.setSupportActionBar(binding.toolbar)
         libraryViewModel.clearSearchResult()
+        view.isClickable = true // the page under it must not get touches
         searchRepository.prepare()
         setupRecyclerView()
 
