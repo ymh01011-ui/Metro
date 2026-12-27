@@ -20,11 +20,16 @@ import android.view.View
 import androidx.preference.Preference
 import androidx.preference.TwoStatePreference
 import code.name.monkey.retromusic.*
-import code.name.monkey.retromusic.animatedcover.FullCoverController
 import code.name.monkey.retromusic.animatedcover.SpotifyCanvasResolver
+import code.name.monkey.retromusic.animatedcover.VideoSource
+import code.name.monkey.retromusic.animatedcover.VideoSources
+import code.name.monkey.retromusic.animatedcover.YouTubeClipResolver
+import code.name.monkey.retromusic.preferences.VideoSourcesDialog
 import code.name.monkey.retromusic.lyrics.translate.LyricsTranslator
 import code.name.monkey.retromusic.lyrics.translate.TranslationKeysDialog
 import code.name.monkey.retromusic.util.PreferenceUtil
+
+private const val VIDEO_SOURCES = "video_sources"
 
 /**
  * @author Hemanth S (h4h13).
@@ -68,21 +73,37 @@ class NowPlayingSettingsFragment : AbsSettingsFragment(),
         }
     }
 
-    /** Under the Canvas switch: what the last lookup that found nothing ran into, to see why. */
-    private fun updateSpotifyCanvasSummary() {
-        val preference: Preference? = findPreference(FullCoverController.CANVAS_PREF_KEY)
-        val last = SpotifyCanvasResolver.get(requireContext()).lastDiagnostic()
-        val base = getString(R.string.pref_summary_spotify_canvas)
-        preference?.summary = if (last.isNullOrBlank()) {
-            base
-        } else {
-            base + "\n" + getString(R.string.pref_spotify_canvas_last_lookup, last)
+    /** The row lists the sources that are on, in order, and what the last lookups ran into. */
+    private fun updateVideoSourcesSummary() {
+        val preference: Preference = findPreference(VIDEO_SOURCES) ?: return
+        val context = requireContext()
+        val active = VideoSources.active(context)
+        val lines = mutableListOf(
+            if (active.isEmpty()) getString(R.string.pref_video_sources_none)
+            else active.joinToString(" → ") { it.label }
+        )
+        if (VideoSource.SPOTIFY in active) {
+            SpotifyCanvasResolver.get(context).lastDiagnostic()?.takeIf { it.isNotBlank() }
+                ?.let { lines += "Spotify: $it" }
         }
+        if (VideoSource.YOUTUBE in active) {
+            YouTubeClipResolver.get(context).lastDiagnostic()?.takeIf { it.isNotBlank() }
+                ?.let { lines += "YouTube: $it" }
+        }
+        preference.summary = lines.joinToString("\n")
+    }
+
+    private fun setupVideoSources() {
+        findPreference<Preference>(VIDEO_SOURCES)?.setOnPreferenceClickListener {
+            VideoSourcesDialog.show(requireContext()) { updateVideoSourcesSummary() }
+            true
+        }
+        updateVideoSourcesSummary()
     }
 
     override fun onResume() {
         super.onResume()
-        updateSpotifyCanvasSummary()
+        updateVideoSourcesSummary()
     }
 
     private fun updateAlbumCoverStyleSummary() {
@@ -99,7 +120,7 @@ class NowPlayingSettingsFragment : AbsSettingsFragment(),
         super.onViewCreated(view, savedInstanceState)
         PreferenceUtil.registerOnSharedPreferenceChangedListener(this)
         setupTranslationKeys()
-        updateSpotifyCanvasSummary()
+        setupVideoSources()
         val preference: Preference? = findPreference(ALBUM_COVER_TRANSFORM)
         preference?.setOnPreferenceChangeListener { albumPrefs, newValue ->
             setSummary(albumPrefs, newValue)

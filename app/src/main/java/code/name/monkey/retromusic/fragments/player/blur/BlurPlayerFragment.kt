@@ -49,6 +49,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import code.name.monkey.appthemehelper.util.ToolbarContentTintHelper
 import code.name.monkey.retromusic.animatedcover.FullCoverController
+import code.name.monkey.retromusic.animatedcover.VideoSource
+import code.name.monkey.retromusic.animatedcover.VideoSources
 import code.name.monkey.retromusic.NEW_BLUR_AMOUNT
 import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.adapter.song.PlayingQueueAdapter
@@ -110,6 +112,9 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         // Where Apple's video cover ends (fraction of the screen height, see fragment_blur.xml).
         // A Spotify Canvas instead keeps its own shape and fades as described in updateCanvasFade.
         const val FULL_COVER_BOTTOM = 0.575f
+        // The bottom fade of the Apple and YouTube videos
+        const val DEFAULT_FADE_DP = 200f
+        const val YOUTUBE_FADE_DP = 160f
 
         // How strong the player colour is over a Canvas behind the title and the progress bar
         const val CANVAS_TINT = 0.8f
@@ -229,8 +234,9 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             covers = whichFragment(R.id.playerAlbumCoverFragment),
             onColorSource = ::onColorSource,
         ).also { controller ->
-            controller.onCanvasLayout = { ratio ->
-                canvasRatio = ratio
+            controller.onVideoLayout = { source, ratio ->
+                videoSource = source
+                videoRatio = ratio
                 applyCanvasLayout()
             }
         }
@@ -240,16 +246,17 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         }
     }
 
-    /** Height / width of the Spotify Canvas on screen, null when there is none. */
-    private var canvasRatio: Float? = null
+    /** What the video container holds, and the height / width of its area (null: Apple's). */
+    private var videoSource: VideoSource? = null
+    private var videoRatio: Float? = null
 
-    /** A Spotify Canvas covers the screen from the top at full width, in its own shape. */
+    /** A Spotify Canvas (its own shape) or a YouTube video (3:4) starts at the top, full width. */
     private fun applyCanvasLayout() {
         val b = _binding ?: return
         val guideline = b.fullCoverBottomGuideline ?: return
         val container = b.fullCoverContainer ?: return
         val root = b.root as ViewGroup
-        val ratio = canvasRatio
+        val ratio = videoRatio
         var percent = FULL_COVER_BOTTOM
         if (ratio != null) {
             if (root.width <= 0 || root.height <= 0) return
@@ -257,7 +264,13 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         }
         val params = guideline.layoutParams as ConstraintLayout.LayoutParams
         if (abs(params.guidePercent - percent) > 0.0005f) guideline.setGuidelinePercent(percent)
-        if (ratio == null) container.setFadeStops(null, null) else updateCanvasFade(root)
+        if (videoSource == VideoSource.SPOTIFY) {
+            updateCanvasFade(root)
+        } else {
+            container.setFadeStops(null, null)
+            val fade = if (videoSource == VideoSource.YOUTUBE) YOUTUBE_FADE_DP else DEFAULT_FADE_DP
+            if (container.fadeHeightDp != fade) container.fadeHeightDp = fade
+        }
     }
 
     /**
@@ -306,9 +319,9 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         container.setFadeStops(ys, alphas)
     }
 
-    private fun onColorSource(songId: Long, videoFrame: Bitmap?, isCanvas: Boolean) {
+    private fun onColorSource(songId: Long, videoFrame: Bitmap?, source: VideoSource?) {
         videoColors = videoFrame != null
-        videoIsCanvas = videoFrame != null && isCanvas
+        colorVideoSource = if (videoFrame != null) source else null
         coverColorsSongId = songId
         videoFrameColor = videoFrame?.let { bottomColorOf(it) }
         if (videoFrame != null) {
@@ -322,7 +335,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     // Video cover: the background is one flat colour taken from the bottom of the video (the
     // video fades into it). Everything else (square cover, queue, lyrics) keeps the liquid.
     private var videoFrameColor: Int? = null
-    private var videoIsCanvas = false
+    private var colorVideoSource: VideoSource? = null
 
     private fun updateSolidBackground() {
         val color = if (videoColors && !queueMode) videoFrameColor else null
@@ -341,16 +354,21 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         val fw = frame.width
         val fh = frame.height
         if (fw <= 0 || fh <= 0) return null
-        // a Canvas is as tall as its own shape makes it at full width
-        val containerH = if (videoIsCanvas) {
-            (w * fh / fw.toFloat()).coerceAtMost(h.toFloat())
-        } else {
-            h * FULL_COVER_BOTTOM
+        val isCanvas = colorVideoSource == VideoSource.SPOTIFY
+        val containerH = when (colorVideoSource) {
+            // a Canvas is as tall as its own shape makes it at full width
+            VideoSource.SPOTIFY -> (w * fh / fw.toFloat()).coerceAtMost(h.toFloat())
+            VideoSource.YOUTUBE -> (w * 4f / 3f).coerceAtMost(h.toFloat())
+            else -> h * FULL_COVER_BOTTOM
         }
         val scale = max(w.toFloat() / fw, containerH / fh)
         val visibleH = (containerH / scale).coerceAtMost(fh.toFloat())
         // a Canvas sits lower: only part of what is cropped goes from the top
-        val topShare = if (videoIsCanvas) FullCoverController.CANVAS_TOP_CROP else 0.5f
+        // the sides of a wide video are cut off: they do not count
+        val visibleW = (w / scale).toInt().coerceIn(1, fw)
+        val x0 = (fw - visibleW) / 2
+        val x1 = x0 + visibleW
+        val topShare = if (isCanvas) FullCoverController.CANVAS_TOP_CROP else 0.5f
         val visibleTop = (fh - visibleH) * topShare
         val y0 = (visibleTop + visibleH * 0.90f).toInt().coerceIn(0, fh - 1)
         val y1 = (visibleTop + visibleH).toInt().coerceIn(y0 + 1, fh)
@@ -358,12 +376,12 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         var g = 0L
         var b = 0L
         var n = 0
-        val stepX = max(1, fw / 40)
+        val stepX = max(1, visibleW / 40)
         val stepY = max(1, (y1 - y0) / 6)
         var y = y0
         while (y < y1) {
-            var x = 0
-            while (x < fw) {
+            var x = x0
+            while (x < x1) {
                 val px = frame.getPixel(x, y)
                 r += Color.red(px)
                 g += Color.green(px)
@@ -1310,7 +1328,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         forgetCoverArt()
         coverColorsSongId = -1L
         videoColors = false
-        videoIsCanvas = false
+        colorVideoSource = null
         fullCover?.release()
         fullCover = null
         super.onDestroyView()
@@ -1323,7 +1341,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         if (key == NEW_BLUR_AMOUNT) {
             updateBlur()
         }
-        if (key == FullCoverController.PREF_KEY || key == FullCoverController.CANVAS_PREF_KEY) {
+        if (VideoSources.isSettingKey(key)) {
             fullCover?.refresh(MusicPlayerRemote.currentSong)
         }
     }
