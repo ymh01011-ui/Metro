@@ -900,8 +900,8 @@ class FullCoverController(
 
     /**
      * A few pieces of a music video, played round and round. The same song always gets the same
-     * pieces, so they come from the cache the next time. A piece begins and ends where the stream
-     * can be cut cleanly: starting anywhere else makes the decoder work through the frames before
+     * pieces, so they come from the cache the next time. A piece begins where the stream can be
+     * cut cleanly: starting anywhere else makes the decoder work through the frames before
      * it first, and the picture freezes between two pieces.
      */
     private fun youtubeClips(clip: YouTubeClipResolver.Clip): List<MediaSource> {
@@ -933,10 +933,10 @@ class FullCoverController(
                 start to start + CLIP_MS
             }
         } else {
-            cuts.filter { it >= first }.mapNotNull { start ->
-                val end = cuts.firstOrNull { it >= start + CLIP_MS - CUT_SLACK_MS }
-                if (end == null || end > last) null else start to end
-            }.shuffled(random)
+            // only the start has to be a clean cut, the end can be anywhere
+            cuts.filter { it >= first && it + CLIP_MS <= last }
+                .map { it to it + CLIP_MS }
+                .shuffled(random)
         }
         val chosen = ArrayList<Pair<Long, Long>>()
         for (piece in candidates) {
@@ -1400,9 +1400,7 @@ class FullCoverController(
         /** Height / width of the area a YouTube video fills. */
         private const val YOUTUBE_AREA_RATIO = 4f / 3f
         private const val CLIP_COUNT = 4
-        private const val CLIP_MS = 10_000L
-        // segments are about 5s long, not exactly: two of them may fall a little short
-        private const val CUT_SLACK_MS = 500L
+        private const val CLIP_MS = 3_000L
 
         // The keys of the videos of one song: negative, so they never meet an album id (>= 0) or -1.
         // Even offsets are Spotify, odd ones YouTube.
