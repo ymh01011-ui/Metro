@@ -627,7 +627,7 @@
     <string name="pref_video_sources_hint">Videos behind the Blur player. A song uses the first source that has one. Spotify is unofficial, can stop working, and uses more mobile data.</string>
     <string name="video_source_move_up">Move up</string>
     <string name="video_source_move_down">Move down</string>
-    <string name="cover_picker_title">Choose a cover</string>
+    <string name="player_cover_picker_title">Choose a cover</string>
     <string name="cover_picker_hint">Tap to use. Hold your upload to remove it.</string>
     <string name="cover_picker_original">Original</string>
     <string name="cover_picker_video_of">%1$s video</string>

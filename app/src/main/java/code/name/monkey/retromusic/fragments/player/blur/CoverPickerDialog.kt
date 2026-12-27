@@ -148,7 +148,7 @@ class CoverPickerDialog : DialogFragment() {
             gravity = Gravity.CENTER
             setBackgroundColor(Color.argb(240, 14, 12, 14))
             setOnClickListener { dismiss() }
-            addView(text(R.string.cover_picker_title, 20f, 1f))
+            addView(text(R.string.player_cover_picker_title, 20f, 1f))
             addView(recycler, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
             addView(text(R.string.cover_picker_hint, 13f, 0.6f))
             addView(spinner, LinearLayout.LayoutParams(dp(28), dp(28)).apply { topMargin = dp(8) })
