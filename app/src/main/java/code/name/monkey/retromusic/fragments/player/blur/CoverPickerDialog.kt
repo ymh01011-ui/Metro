@@ -3,6 +3,8 @@ package code.name.monkey.retromusic.fragments.player.blur
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
@@ -20,7 +22,9 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.os.BundleCompat
 import androidx.core.os.bundleOf
-import androidx.fragment.app.DialogFragment
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import androidx.fragment.app.setFragmentResult
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -44,8 +48,8 @@ import code.name.monkey.retromusic.animatedcover.VideoSources
 import code.name.monkey.retromusic.fragments.albums.AlbumDetailsFragment
 import code.name.monkey.retromusic.glide.RetroGlideExtension
 import code.name.monkey.retromusic.model.Song
-import code.name.monkey.retromusic.network.TagMetadataFetcher
-import code.name.monkey.retromusic.network.TagQuery
+import code.name.monkey.retromusic.util.PreferenceUtil
+import code.name.monkey.retromusic.views.GlassHelper
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -55,8 +59,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.math.abs
 
 /**
@@ -64,7 +66,7 @@ import kotlin.math.abs
  * one card per look, swiped sideways, and a "+" card to upload a picture or a video.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
-class CoverPickerDialog : DialogFragment() {
+class CoverPickerDialog : BottomSheetDialogFragment() {
 
     /** One card; a null [choice] is the "+" card. */
     private class Option(
@@ -94,7 +96,6 @@ class CoverPickerDialog : DialogFragment() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setStyle(STYLE_NO_TITLE, android.R.style.Theme_Translucent_NoTitleBar)
         song = BundleCompat.getParcelable(requireArguments(), ARG_SONG, Song::class.java)!!
     }
 
@@ -143,21 +144,67 @@ class CoverPickerDialog : DialogFragment() {
         val spinner = ProgressBar(context)
         progress = spinner
 
-        return LinearLayout(context).apply {
+        val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.argb(240, 14, 12, 14))
-            setOnClickListener { dismiss() }
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(12), 0, dp(24))
+            // the drag handle
+            addView(View(context).apply {
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(110, 255, 255, 255))
+                    cornerRadius = dp(2).toFloat()
+                }
+            }, LinearLayout.LayoutParams(dp(32), dp(4)).apply { bottomMargin = dp(12) })
             addView(text(R.string.player_cover_picker_title, 20f, 1f))
-            addView(recycler, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+            addView(recycler, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             addView(text(R.string.cover_picker_hint, 13f, 0.6f))
-            addView(spinner, LinearLayout.LayoutParams(dp(28), dp(28)).apply { topMargin = dp(8) })
+            addView(spinner, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(4) })
         }
+        return sheet(context, content, dp(28).toFloat())
+    }
+
+    /** The panel behind [content]: glass when it is enabled in the settings, else a solid one. */
+    private fun sheet(context: Context, content: View, corner: Float): View {
+        val root = FrameLayout(context)
+        val outline = object : ViewOutlineProvider() {
+            // the bottom corners fall outside the screen edge
+            override fun getOutline(v: View, o: Outline) =
+                o.setRoundRect(0, 0, v.width, v.height + corner.toInt(), corner)
+        }
+        val backdrop = requireActivity().window.decorView as? ViewGroup
+        if (PreferenceUtil.glassEnabled && backdrop != null) {
+            val layer = GlassHelper.createPopupLayer(context, backdrop, 28)
+            layer.outlineProvider = outline
+            layer.elevation = 0f
+            layer.prime(Rect()) {}
+            root.addView(layer, FrameLayout.LayoutParams(-1, 0))
+            // keeps the white text readable over a bright page
+            content.setBackgroundColor(Color.argb(90, 0, 0, 0))
+            content.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                if (layer.layoutParams.height != v.height) v.post {
+                    layer.layoutParams = layer.layoutParams.apply { height = v.height }
+                }
+            }
+        } else {
+            content.setBackgroundColor(Color.rgb(30, 26, 32))
+        }
+        root.addView(content, FrameLayout.LayoutParams(-1, -2))
+        root.outlineProvider = outline
+        root.clipToOutline = true
+        return root
     }
 
     override fun onStart() {
         super.onStart()
-        dialog?.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        (dialog as? BottomSheetDialog)?.behavior?.apply {
+            state = BottomSheetBehavior.STATE_EXPANDED
+            skipCollapsed = true
+        }
+        // only our own panel is visible
+        (view?.parent as? View)?.apply {
+            backgroundTintList = null
+            setBackgroundColor(Color.TRANSPARENT)
+        }
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -199,7 +246,7 @@ class CoverPickerDialog : DialogFragment() {
         add(Option(null, getString(R.string.cover_picker_add), null))
 
         // each look shows up as soon as it is found
-        var pending = 4
+        var pending = 2
         fun search(block: suspend () -> Option?) {
             viewLifecycleOwner.lifecycleScope.launch {
                 try {
@@ -213,19 +260,12 @@ class CoverPickerDialog : DialogFragment() {
             }
         }
         search {
-            spotifyImage(context)?.let { Option(CoverChoice.SPOTIFY_IMAGE, VideoSource.SPOTIFY.label, it) }
-        }
-        search {
-            appleImage(context)?.let { Option(CoverChoice.APPLE_IMAGE, VideoSource.APPLE.label, it) }
-        }
-        search {
             SpotifyCanvasResolver.get(context)
                 .resolve(song.title, song.artistName, song.albumName, song.duration)
                 ?.let {
                     Option(
                         CoverChoice.SPOTIFY_VIDEO, videoLabel(VideoSource.SPOTIFY),
-                        CoverChoiceStore.spotifyImage(context, song.id).takeIf { f -> f.exists() }
-                            ?: RetroGlideExtension.getSongModel(song),
+                        RetroGlideExtension.getSongModel(song),
                         it
                     )
                 }
@@ -234,8 +274,7 @@ class CoverPickerDialog : DialogFragment() {
             appleVideo(context)?.let {
                 Option(
                     CoverChoice.APPLE_VIDEO, videoLabel(VideoSource.APPLE),
-                    CoverChoiceStore.appleImage(context, song.id).takeIf { f -> f.exists() }
-                        ?: RetroGlideExtension.getSongModel(song),
+                    RetroGlideExtension.getSongModel(song),
                     it
                 )
             }
@@ -281,42 +320,6 @@ class CoverPickerDialog : DialogFragment() {
         val manager = list?.layoutManager as? LinearLayoutManager ?: return
         manager.scrollToPositionWithOffset(index, 0)
         adapter.notifyDataSetChanged()
-    }
-
-    private suspend fun spotifyImage(context: Context): File? {
-        val file = CoverChoiceStore.spotifyImage(context, song.id)
-        if (file.exists()) return file
-        val url = SpotifyCanvasResolver.get(context)
-            .coverUrl(song.title, song.artistName, song.albumName, song.duration) ?: return null
-        return download(url, file)
-    }
-
-    private suspend fun appleImage(context: Context): File? {
-        val file = CoverChoiceStore.appleImage(context, song.id)
-        if (file.exists()) return file
-        val url = TagMetadataFetcher.appleCoverOptions(
-            TagQuery(song.title, song.artistName, song.albumName), 1
-        ).firstOrNull()?.fullUrl ?: return null
-        return download(url, file)
-    }
-
-    private suspend fun download(url: String, target: File): File? = withContext(Dispatchers.IO) {
-        if (!url.startsWith("https://")) return@withContext null
-        val part = File(target.path + ".part")
-        try {
-            val connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 8000
-            connection.readTimeout = 15000
-            try {
-                if (connection.responseCode != 200) return@withContext null
-                connection.inputStream.use { input -> part.outputStream().use { input.copyTo(it) } }
-            } finally {
-                connection.disconnect()
-            }
-            target.takeIf { part.renameTo(it) }
-        } finally {
-            part.delete()
-        }
     }
 
     private suspend fun appleVideo(context: Context): String? {
@@ -432,7 +435,7 @@ class CoverPickerDialog : DialogFragment() {
 
     private fun cardWidth(): Int {
         val dm = resources.displayMetrics
-        return minOf(dm.widthPixels * 0.6f, dm.heightPixels * 0.62f / CARD_RATIO).toInt()
+        return minOf(dm.widthPixels * 0.42f, dm.heightPixels * 0.4f / CARD_RATIO).toInt()
     }
 
     private fun centered(): View? {

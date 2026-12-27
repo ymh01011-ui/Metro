@@ -38,6 +38,7 @@ import code.name.monkey.retromusic.extensions.accentColor
 import code.name.monkey.retromusic.extensions.rootView
 import code.name.monkey.retromusic.util.logD
 import code.name.monkey.retromusic.views.glassify
+import code.name.monkey.retromusic.fragments.player.blur.CoverPickerDialog
 import com.google.android.material.snackbar.Snackbar
 
 abstract class AbsBaseActivity : AbsThemeActivity() {
@@ -66,7 +67,8 @@ abstract class AbsBaseActivity : AbsThemeActivity() {
         supportFragmentManager.registerFragmentLifecycleCallbacks(
             object : FragmentManager.FragmentLifecycleCallbacks() {
                 override fun onFragmentStarted(fm: FragmentManager, f: Fragment) {
-                    if (f is DialogFragment) f.glassify()
+                    // the cover picker draws its own glass
+                    if (f is DialogFragment && f !is CoverPickerDialog) f.glassify()
                 }
             }, true
         )

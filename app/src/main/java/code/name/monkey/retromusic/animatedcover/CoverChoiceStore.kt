@@ -5,7 +5,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /** What the user picked for one song in the cover picker (long press on the Blur player cover). */
-enum class CoverChoice { SPOTIFY_IMAGE, APPLE_IMAGE, ORIGINAL, SPOTIFY_VIDEO, APPLE_VIDEO, CUSTOM }
+enum class CoverChoice { ORIGINAL, SPOTIFY_VIDEO, APPLE_VIDEO, CUSTOM }
 
 /** The per-song choices, and the files behind them. A song without a choice follows the settings. */
 object CoverChoiceStore {
@@ -22,10 +22,6 @@ object CoverChoiceStore {
 
     fun dir(context: Context) =
         File(context.applicationContext.filesDir, "cover_choices").apply { mkdirs() }
-
-    fun spotifyImage(context: Context, songId: Long) = File(dir(context), "${songId}_spotify.jpg")
-
-    fun appleImage(context: Context, songId: Long) = File(dir(context), "${songId}_apple.jpg")
 
     fun choice(context: Context, songId: Long): CoverChoice? {
         val name = prefs(context).getString("c_$songId", null) ?: return null
@@ -69,8 +65,6 @@ object CoverChoiceStore {
 
     /** The picture that replaces the square cover of the song, or null for its own artwork. */
     fun coverFile(context: Context, songId: Long): File? = when (choice(context, songId)) {
-        CoverChoice.SPOTIFY_IMAGE -> spotifyImage(context, songId).takeIf { it.exists() }
-        CoverChoice.APPLE_IMAGE -> appleImage(context, songId).takeIf { it.exists() }
         CoverChoice.CUSTOM ->
             custom(context, songId)?.takeIf { !it.isVideo && !it.fullScreen }?.file
         else -> null

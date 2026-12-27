@@ -157,51 +157,6 @@ class SpotifyCanvasResolver private constructor(context: Context) {
             }
         }
 
-    /** The album artwork of the song on Spotify (largest size), or null. */
-    suspend fun coverUrl(title: String, artist: String, album: String, durationMs: Long): String? =
-        withContext(Dispatchers.IO) {
-            val t = title.trim()
-            val a = artist.trim()
-            if (t.isEmpty() || a.isEmpty() || isUnknown(a)) return@withContext null
-            try {
-                mutex.withLock { findCover(t, a, album.trim(), durationMs) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
-            }
-        }
-
-    private suspend fun findCover(title: String, artist: String, album: String, durationMs: Long): String? {
-        val items = search(title, artist) ?: return null
-        val primary = artist.split(ARTIST_SPLIT).firstOrNull { it.isNotBlank() }
-        for (candidateAlbum in listOf(album.ifBlank { null }, null).distinct()) {
-            for (i in 0 until minOf(items.length(), 10)) {
-                val track = items.optJSONObject(i)?.optJSONObject("item")?.optJSONObject("data") ?: continue
-                if (track.optString("__typename") != "Track") continue
-                val artists = track.optJSONObject("artists")?.optJSONArray("items")
-                val names = (0 until (artists?.length() ?: 0)).mapNotNull { j ->
-                    artists?.optJSONObject(j)?.optJSONObject("profile")?.optString("name")
-                        ?.takeIf { it.isNotBlank() }
-                }
-                val albumData = track.optJSONObject("albumOfTrack")
-                val found = matches(
-                    title, artist, candidateAlbum, durationMs,
-                    track.optString("name"), names.joinToString(", "), albumData?.optString("name"),
-                    track.optJSONObject("duration")?.optString("totalMilliseconds")?.toLongOrNull(),
-                    primary, names.firstOrNull(),
-                )
-                if (!found) continue
-                val sources = albumData?.optJSONObject("coverArt")?.optJSONArray("sources") ?: continue
-                val best = (0 until sources.length()).mapNotNull { sources.optJSONObject(it) }
-                    .maxByOrNull { it.optInt("width") }?.optString("url")
-                val host = best?.toHttpUrlOrNull()?.takeIf { it.isHttps }?.host ?: continue
-                if (host.endsWith(".scdn.co") || host.endsWith(".spotifycdn.com")) return best
-            }
-        }
-        return null
-    }
-
     // ---------------------------------------------------------------- lookup
 
     private suspend fun lookup(title: String, artist: String, album: String, durationMs: Long): Lookup {
