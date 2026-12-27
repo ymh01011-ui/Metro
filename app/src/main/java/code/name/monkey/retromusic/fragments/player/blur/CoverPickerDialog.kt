@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -29,6 +30,7 @@ import androidx.fragment.app.setFragmentResult
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -52,6 +54,8 @@ import code.name.monkey.retromusic.util.PreferenceUtil
 import code.name.monkey.retromusic.views.GlassHelper
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
+import com.bumptech.glide.request.target.DrawableImageViewTarget
+import com.bumptech.glide.request.transition.Transition
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +79,8 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
         val image: Any?,
         val videoUrl: String? = null,
     ) {
+        /** Width / height of the picture or video, once it is known. */
+        var ratio = if (choice == null || videoUrl != null) 9f / 16f else 1f
         val order get() = choice?.ordinal ?: CoverChoice.values().size
     }
 
@@ -83,8 +89,6 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
     private var list: RecyclerView? = null
     private var progress: ProgressBar? = null
 
-    private var player: ExoPlayer? = null
-    private var playingView: PlayerView? = null
     private var userScrolled = false
     private var importing: Job? = null
 
@@ -122,7 +126,7 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
             clipToPadding = false
             itemAnimator = null
             overScrollMode = View.OVER_SCROLL_NEVER
-            val side = ((dm.widthPixels - cardWidth()) / 2 - dp(8)).coerceAtLeast(0)
+            val side = ((dm.widthPixels - maxCardWidth()) / 2 - dp(8)).coerceAtLeast(0)
             setPadding(side, 0, side, 0)
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
@@ -144,6 +148,17 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
         val spinner = ProgressBar(context)
         progress = spinner
 
+        // the cards fade out at the sides, as if they went on past the sheet
+        val faded = object : FrameLayout(context) {
+            override fun getLeftFadingEdgeStrength() = 1f
+            override fun getRightFadingEdgeStrength() = 1f
+        }.apply {
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(64))
+            setWillNotDraw(false)
+            addView(recycler, FrameLayout.LayoutParams(-1, -2))
+        }
+
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -156,7 +171,7 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
                 }
             }, LinearLayout.LayoutParams(dp(32), dp(4)).apply { bottomMargin = dp(12) })
             addView(text(R.string.player_cover_picker_title, 20f, 1f))
-            addView(recycler, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            addView(faded, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             addView(text(R.string.cover_picker_hint, 13f, 0.6f))
             addView(spinner, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(4) })
         }
@@ -214,16 +229,19 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
 
     override fun onResume() {
         super.onResume()
-        list?.post { playCentered() }
+        list?.post {
+            forEachHolder { startVideo(it) }
+            playCentered()
+        }
     }
 
     override fun onPause() {
         super.onPause()
-        releasePlayer()
+        releasePlayers()
     }
 
     override fun onDestroyView() {
-        releasePlayer()
+        releasePlayers()
         list?.adapter = null
         list = null
         progress = null
@@ -264,8 +282,7 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
                 .resolve(song.title, song.artistName, song.albumName, song.duration)
                 ?.let {
                     Option(
-                        CoverChoice.SPOTIFY_VIDEO, videoLabel(VideoSource.SPOTIFY),
-                        RetroGlideExtension.getSongModel(song),
+                        CoverChoice.SPOTIFY_VIDEO, videoLabel(VideoSource.SPOTIFY), null,
                         it
                     )
                 }
@@ -273,8 +290,7 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
         search {
             appleVideo(context)?.let {
                 Option(
-                    CoverChoice.APPLE_VIDEO, videoLabel(VideoSource.APPLE),
-                    RetroGlideExtension.getSongModel(song),
+                    CoverChoice.APPLE_VIDEO, videoLabel(VideoSource.APPLE), null,
                     it
                 )
             }
@@ -288,7 +304,8 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
         val custom = CoverChoiceStore.custom(requireContext(), song.id) ?: return
         add(
             Option(
-                CoverChoice.CUSTOM, getString(R.string.cover_picker_mine), custom.file,
+                CoverChoice.CUSTOM, getString(R.string.cover_picker_mine),
+                custom.file.takeIf { !custom.isVideo },
                 if (custom.isVideo) Uri.fromFile(custom.file).toString() else null
             )
         )
@@ -361,7 +378,7 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
             .setMessage(R.string.cover_picker_remove)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(android.R.string.ok) { _, _ ->
-                releasePlayer()
+                releasePlayers()
                 CoverChoiceStore.removeCustom(requireContext(), song.id)
                 options.removeAll { it.choice == CoverChoice.CUSTOM }
                 adapter.notifyDataSetChanged()
@@ -433,9 +450,20 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
 
     // ------------------------------------------------------------------ cards
 
-    private fun cardWidth(): Int {
-        val dm = resources.displayMetrics
-        return minOf(dm.widthPixels * 0.42f, dm.heightPixels * 0.4f / CARD_RATIO).toInt()
+    private fun maxCardWidth() = (resources.displayMetrics.widthPixels * 0.58f).toInt()
+
+    private fun maxCardHeight() = (resources.displayMetrics.heightPixels * 0.36f).toInt()
+
+    /** Gives the card the shape of what it shows, inside the same box for all cards. */
+    private fun fit(holder: Holder, ratio: Float) {
+        val width = minOf(maxCardWidth(), (maxCardHeight() * ratio).toInt())
+        val height = (width / ratio).toInt()
+        val params = holder.card.layoutParams as ViewGroup.MarginLayoutParams
+        params.width = width
+        params.height = height
+        params.topMargin = (maxCardHeight() - height) / 2
+        params.bottomMargin = maxCardHeight() - height - params.topMargin
+        holder.card.layoutParams = params
     }
 
     private fun centered(): View? {
@@ -455,16 +483,16 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
         }
     }
 
-    /** Only the card in the middle plays its video. */
-    private fun playCentered() {
+    private fun forEachHolder(action: (Holder) -> Unit) {
         val rv = list ?: return
-        if (!isResumed) return
-        val card = centered() ?: return releasePlayer()
-        val option = options.getOrNull(rv.getChildAdapterPosition(card))
-        val view = card.findViewById<PlayerView>(R.id.video)
-        val url = option?.videoUrl ?: return releasePlayer()
-        if (playingView === view && player?.currentMediaItem?.localConfiguration?.uri.toString() == url) return
-        releasePlayer()
+        for (i in 0 until rv.childCount) action(rv.getChildViewHolder(rv.getChildAt(i)) as Holder)
+    }
+
+    /** Every video card on screen is prepared, paused on its first frame. */
+    private fun startVideo(holder: Holder) {
+        if (holder.player != null || !isResumed) return
+        val option = options.getOrNull(holder.bindingAdapterPosition) ?: return
+        val url = option.videoUrl ?: return
         val context = requireContext()
         val factory = when (option.choice) {
             CoverChoice.CUSTOM -> ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
@@ -477,23 +505,42 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
         exo.repeatMode = Player.REPEAT_MODE_ONE
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setMaxVideoSize(720, 1280).build()
-        view.player = exo
-        view.visibility = View.VISIBLE
+        exo.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width <= 0 || videoSize.height <= 0) return
+                option.ratio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                fit(holder, option.ratio)
+            }
+        })
+        holder.video.player = exo
+        holder.video.visibility = View.VISIBLE
         exo.setMediaSource(factory.createMediaSource(MediaItem.fromUri(url)))
         exo.prepare()
-        exo.play()
-        player = exo
-        playingView = view
+        holder.player = exo
     }
 
-    private fun releasePlayer() {
-        playingView?.let {
-            it.player = null
-            it.visibility = View.INVISIBLE
+    private fun stopVideo(holder: Holder) {
+        holder.video.player = null
+        holder.video.visibility = View.INVISIBLE
+        holder.player?.release()
+        holder.player = null
+    }
+
+    private fun releasePlayers() = forEachHolder { stopVideo(it) }
+
+    /** Only the card in the middle plays; the others go back to their first frame. */
+    private fun playCentered() {
+        if (!isResumed) return
+        val card = centered() ?: return
+        forEachHolder {
+            val exo = it.player ?: return@forEachHolder
+            if (it.itemView === card) {
+                exo.play()
+            } else if (exo.playWhenReady) {
+                exo.pause()
+                exo.seekTo(0)
+            }
         }
-        playingView = null
-        player?.release()
-        player = null
     }
 
     private class Holder(view: View) : RecyclerView.ViewHolder(view) {
@@ -503,6 +550,8 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
         val check: ImageView = view.findViewById(R.id.check)
         val touch: View = view.findViewById(R.id.touch)
         val label: TextView = view.findViewById(R.id.label)
+        val video: PlayerView = view.findViewById(R.id.video)
+        var player: ExoPlayer? = null
     }
 
     private inner class Adapter : RecyclerView.Adapter<Holder>() {
@@ -515,10 +564,7 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
             val margin = (8 * d).toInt()
             (view.layoutParams as ViewGroup.MarginLayoutParams).setMargins(margin, 0, margin, 0)
             return Holder(view).also { holder ->
-                holder.card.layoutParams = holder.card.layoutParams.apply {
-                    width = cardWidth()
-                    height = (width * CARD_RATIO).toInt()
-                }
+                holder.itemView.layoutParams.width = maxCardWidth()
                 holder.card.setBackgroundColor(Color.argb(30, 255, 255, 255))
                 holder.card.outlineProvider = object : ViewOutlineProvider() {
                     override fun getOutline(v: View, outline: Outline) {
@@ -532,6 +578,7 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val option = options[position]
             holder.label.text = option.label
+            fit(holder, option.ratio)
             holder.plus.visibility = if (option.choice == null) View.VISIBLE else View.GONE
             holder.check.visibility =
                 if (option.choice != null && option.choice == selected()) View.VISIBLE else View.GONE
@@ -539,7 +586,20 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
                 Glide.with(holder.image).clear(holder.image)
                 holder.image.setImageDrawable(null)
             } else {
-                Glide.with(holder.image).load(option.image).centerCrop().into(holder.image)
+                Glide.with(holder.image).load(option.image)
+                    .into(object : DrawableImageViewTarget(holder.image) {
+                        override fun onResourceReady(
+                            resource: Drawable,
+                            transition: Transition<in Drawable>?
+                        ) {
+                            super.onResourceReady(resource, transition)
+                            val w = resource.intrinsicWidth
+                            val h = resource.intrinsicHeight
+                            if (w <= 0 || h <= 0) return
+                            option.ratio = w.toFloat() / h
+                            holder.card.post { fit(holder, option.ratio) }
+                        }
+                    })
             }
             holder.touch.contentDescription = option.label
             holder.touch.setOnClickListener { choose(option) }
@@ -553,6 +613,17 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
                 holder.touch.isLongClickable = false
             }
         }
+
+        override fun onViewAttachedToWindow(holder: Holder) {
+            holder.itemView.post {
+                if (holder.itemView.isAttachedToWindow) {
+                    startVideo(holder)
+                    playCentered()
+                }
+            }
+        }
+
+        override fun onViewDetachedFromWindow(holder: Holder) = stopVideo(holder)
     }
 
     companion object {
@@ -560,7 +631,6 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
         const val REQUEST_KEY = "cover_choice_changed"
         const val RESULT_SONG_ID = "song_id"
         private const val ARG_SONG = "song"
-        private const val CARD_RATIO = 1.9f
 
         fun newInstance(song: Song) = CoverPickerDialog().apply {
             arguments = bundleOf(ARG_SONG to song)
