@@ -534,8 +534,10 @@ class HomeFragment :
         // Tap anywhere on the pill -> search (same destination the old search icon used)
         binding.searchBar.setOnClickListener {
             openedSearch = true
-            code.name.monkey.retromusic.fragments.search.SearchReveal.from(binding.searchBar)
-            findNavController().navigate(R.id.action_search, null, navOptions)
+            val nav = findNavController()
+            code.name.monkey.retromusic.fragments.search.SearchReveal.open(binding.searchBar) {
+                nav.navigate(R.id.action_search, null, navOptions)
+            }
         }
 
         // Hamburger opens the side drawer

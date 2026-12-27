@@ -67,7 +67,6 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
         mainActivity.setSupportActionBar(binding.toolbar)
         libraryViewModel.clearSearchResult()
         searchRepository.prepare()
-        if (!isHidden) SearchReveal.play(view)
         setupRecyclerView()
 
         binding.voiceSearch.setOnClickListener { startMicSearch() }
@@ -253,7 +252,6 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         if (!hidden && _binding != null) {
-            SearchReveal.play(requireView())
             searchRepository.prepare()
             if (binding.searchView.text.isNullOrEmpty()) binding.searchView.focusAndShowKeyboard()
         }

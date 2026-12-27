@@ -3,83 +3,79 @@ package code.name.monkey.retromusic.fragments.search
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
-import android.graphics.Outline
-import android.graphics.Rect
-import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.view.View
-import android.view.ViewOutlineProvider
+import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import androidx.core.graphics.ColorUtils
-import androidx.core.view.doOnPreDraw
 import code.name.monkey.retromusic.extensions.accentColor
 import com.google.android.material.color.MaterialColors
 
-/** Opens the search page by growing the pressed search bar in all directions. */
+/**
+ * Opens the search page by growing the pressed search bar in all directions. The growing panel is
+ * drawn over the whole window, above the current page, and then fades into the search page.
+ */
 object SearchReveal {
-    private var from: Rect? = null
+    private var running = false
 
-    fun from(bar: View) {
+    fun open(bar: View, navigate: () -> Unit) {
+        val window = bar.rootView as? ViewGroup
+        if (window == null) {
+            navigate()
+            return
+        }
+        if (running) return
+        running = true
+
         val at = IntArray(2)
         bar.getLocationInWindow(at)
-        from = Rect(at[0], at[1], at[0] + bar.width, at[1] + bar.height)
-    }
+        val left = at[0]
+        val top = at[1]
+        val right = left + bar.width
+        val bottom = top + bar.height
 
-    fun play(page: View) {
-        val start = from ?: return
-        from = null
-        if (page.isLaidOut) run(page, start) else page.doOnPreDraw { run(page, start) }
-    }
-
-    private fun run(page: View, window: Rect) {
-        val at = IntArray(2)
-        page.getLocationInWindow(at)
-        val start = Rect(window).apply { offset(-at[0], -at[1]) }
-        val current = Rect(start)
-        var radius = start.height() / 2f
-        page.setBackgroundColor(
-            MaterialColors.getColor(page, com.google.android.material.R.attr.colorSurface)
-        )
-        page.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) =
-                outline.setRoundRect(current, radius)
+        val density = bar.resources.displayMetrics.density
+        val surface =
+            MaterialColors.getColor(bar, com.google.android.material.R.attr.colorSurface)
+        val accent = bar.context.accentColor()
+        val pill = ColorUtils.compositeColors(ColorUtils.setAlphaComponent(accent, 56), surface)
+        val shape = GradientDrawable().apply { setColor(pill) }
+        val panel = View(bar.context).apply {
+            background = shape
+            elevation = 24 * density
+            isClickable = true
         }
-        page.clipToOutline = true
-        // the colour of the bar, fading into the page while it grows
-        val tint = ColorDrawable(
-            ColorUtils.setAlphaComponent(page.context.accentColor(), 30)
-        )
-        // (an overlay, not a foreground: that needs Android 6)
-        tint.setBounds(0, 0, page.width, page.height)
-        page.overlay.add(tint)
+        window.addView(panel, ViewGroup.LayoutParams(0, 0))
+
+        fun place(p: Float) {
+            fun mix(a: Int, b: Int) = (a + (b - a) * p).toInt()
+            panel.layout(
+                mix(left, 0), mix(top, 0), mix(right, window.width), mix(bottom, window.height)
+            )
+            shape.cornerRadius = bar.height / 2f * (1f - p)
+            shape.setColor(ColorUtils.blendARGB(pill, surface, p * p))
+            shape.setStroke(
+                (1.5f * density).toInt().coerceAtLeast(1),
+                ColorUtils.setAlphaComponent(accent, (150 * (1f - p)).toInt())
+            )
+        }
+        place(0f)
+
         ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 240
-            interpolator = DecelerateInterpolator(1.6f)
-            addUpdateListener {
-                val p = it.animatedValue as Float
-                fun mix(a: Int, b: Int) = (a + (b - a) * p).toInt()
-                current.set(
-                    mix(start.left, 0), mix(start.top, 0),
-                    mix(start.right, page.width), mix(start.bottom, page.height)
-                )
-                radius = start.height() / 2f * (1f - p)
-                tint.alpha = (30 * (1f - p)).toInt()
-                page.invalidateOutline()
-            }
+            duration = 260
+            interpolator = DecelerateInterpolator(1.5f)
+            addUpdateListener { place(it.animatedValue as Float) }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
-                    page.clipToOutline = false
-                    page.outlineProvider = ViewOutlineProvider.BACKGROUND
-                    page.overlay.remove(tint)
+                    navigate()
+                    // the search page is ready underneath by then
+                    panel.animate().alpha(0f).setStartDelay(60).setDuration(160).withEndAction {
+                        window.removeView(panel)
+                        running = false
+                    }.start()
                 }
             })
-            // after the navigator's own fade-in has started, so that it can be stopped
-            page.post {
-                page.animate().cancel()
-                page.alpha = 1f
-                page.scaleX = 1f
-                page.scaleY = 1f
-                start()
-            }
+            start()
         }
     }
 }
