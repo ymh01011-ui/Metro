@@ -1106,6 +1106,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             MusicPlayerRemote.position,
             R.layout.item_queue
         )
+        songAdapter.hideRowMenu = HIDE_ROW_MENU
         var wrapped: RecyclerView.Adapter<*>? = dragDrop.createWrappedAdapter(songAdapter)
         wrapped = wrapped?.let { swipe.createWrappedAdapter(it) }
 

@@ -31,12 +31,13 @@ import androidx.annotation.FontRes
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.widget.NestedScrollView
 import code.name.monkey.retromusic.R
+import code.name.monkey.retromusic.views.GlassSheet
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import kotlin.math.roundToInt
 
-/** The dark rounded sheet of the player: a grabber, and whatever a subclass puts under it. */
+/** A sheet of the player, on the same glass panel as the cover picker: a grabber, and whatever a subclass puts under it. */
 abstract class AppleSheet : BottomSheetDialogFragment() {
 
     protected abstract fun build(content: LinearLayout)
@@ -50,23 +51,19 @@ abstract class AppleSheet : BottomSheetDialogFragment() {
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
-            setPadding(dp(16), dp(10), dp(16), dp(20))
+            setPadding(dp(16), dp(12), dp(16), dp(24))
         }
-        val grabber = View(context).apply { background = rounded(0x4DFFFFFF, 3) }
-        content.addView(grabber, LinearLayout.LayoutParams(dp(36), dp(5)).apply {
+        val grabber = View(context).apply { background = rounded(0x6EFFFFFF, 2) }
+        content.addView(grabber, LinearLayout.LayoutParams(dp(32), dp(4)).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            bottomMargin = dp(14)
+            bottomMargin = dp(12)
         })
         build(content)
-        return NestedScrollView(context).apply {
+        val scroll = NestedScrollView(context).apply {
             overScrollMode = View.OVER_SCROLL_NEVER
-            background = GradientDrawable().apply {
-                setColor(0xF51C1C1E.toInt())
-                val r = dp(32).toFloat()
-                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            }
             addView(content)
         }
+        return GlassSheet.wrap(requireActivity(), context, scroll)
     }
 
     override fun onStart() {
@@ -75,8 +72,11 @@ abstract class AppleSheet : BottomSheetDialogFragment() {
             skipCollapsed = true
             state = BottomSheetBehavior.STATE_EXPANDED
         }
-        // the sheet draws its own background
-        (view?.parent as? View)?.setBackgroundColor(Color.TRANSPARENT)
+        // only our own panel is visible
+        (view?.parent as? View)?.apply {
+            backgroundTintList = null
+            setBackgroundColor(Color.TRANSPARENT)
+        }
     }
 
     protected fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()

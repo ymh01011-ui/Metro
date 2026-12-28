@@ -3,7 +3,6 @@ package code.name.monkey.retromusic.fragments.player.blur
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Outline
-import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
@@ -50,8 +49,7 @@ import code.name.monkey.retromusic.animatedcover.VideoSources
 import code.name.monkey.retromusic.fragments.albums.AlbumDetailsFragment
 import code.name.monkey.retromusic.glide.RetroGlideExtension
 import code.name.monkey.retromusic.model.Song
-import code.name.monkey.retromusic.util.PreferenceUtil
-import code.name.monkey.retromusic.views.GlassHelper
+import code.name.monkey.retromusic.views.GlassSheet
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.bumptech.glide.request.target.DrawableImageViewTarget
@@ -175,38 +173,7 @@ class CoverPickerDialog : BottomSheetDialogFragment() {
             addView(text(R.string.cover_picker_hint, 13f, 0.6f))
             addView(spinner, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(4) })
         }
-        return sheet(context, content, dp(28).toFloat())
-    }
-
-    /** The panel behind [content]: glass when it is enabled in the settings, else a solid one. */
-    private fun sheet(context: Context, content: View, corner: Float): View {
-        val root = FrameLayout(context)
-        val outline = object : ViewOutlineProvider() {
-            // the bottom corners fall outside the screen edge
-            override fun getOutline(v: View, o: Outline) =
-                o.setRoundRect(0, 0, v.width, v.height + corner.toInt(), corner)
-        }
-        val backdrop = requireActivity().window.decorView as? ViewGroup
-        if (PreferenceUtil.glassEnabled && backdrop != null) {
-            val layer = GlassHelper.createPopupLayer(context, backdrop, 28)
-            layer.outlineProvider = outline
-            layer.elevation = 0f
-            layer.prime(Rect()) {}
-            root.addView(layer, FrameLayout.LayoutParams(-1, 0))
-            // keeps the white text readable over a bright page
-            content.setBackgroundColor(Color.argb(90, 0, 0, 0))
-            content.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                if (layer.layoutParams.height != v.height) v.post {
-                    layer.layoutParams = layer.layoutParams.apply { height = v.height }
-                }
-            }
-        } else {
-            content.setBackgroundColor(Color.rgb(30, 26, 32))
-        }
-        root.addView(content, FrameLayout.LayoutParams(-1, -2))
-        root.outlineProvider = outline
-        root.clipToOutline = true
-        return root
+        return GlassSheet.wrap(requireActivity(), context, content)
     }
 
     override fun onStart() {

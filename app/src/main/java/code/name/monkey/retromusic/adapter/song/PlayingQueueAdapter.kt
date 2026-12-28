@@ -55,10 +55,15 @@ class PlayingQueueAdapter(
         return ViewHolder(view)
     }
 
+    /** For lists whose rows have only the drag handle. */
+    var hideRowMenu = false
+
     override fun onBindViewHolder(holder: SongAdapter.ViewHolder, position: Int) {
         super.onBindViewHolder(holder, position)
         val song = dataSet[position]
         holder.time?.text = MusicUtil.getReadableDurationString(song.duration)
+        // after super, which shows the menu again on every bind
+        if (hideRowMenu) holder.menu?.visibility = View.INVISIBLE
         if (holder.itemViewType == HISTORY || holder.itemViewType == CURRENT) {
             setAlpha(holder, 0.5f)
         }
