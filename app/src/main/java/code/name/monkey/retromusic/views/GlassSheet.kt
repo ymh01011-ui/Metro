@@ -12,6 +12,8 @@
  * See the GNU General Public License for more details.
  */
 
+package code.name.monkey.retromusic.views
+
 import android.app.Activity
 import android.content.Context
 import android.graphics.Color
