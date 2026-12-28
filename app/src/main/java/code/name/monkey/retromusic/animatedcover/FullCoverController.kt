@@ -549,7 +549,10 @@ class FullCoverController(
                 val goal = if (queueOpen) 1f else 0f
                 queueMorph = approach(queueMorph, goal, dt, QUEUE_MORPH_MS)
                 // quick, and done before the two settle: a late swap shows as a jump
-                val fade = smooth((queueMorph - QUEUE_SWAP_START) / QUEUE_SWAP_LENGTH)
+                // (opening only: on the way back the swap stays at the small cover's end)
+                val fade =
+                    if (queueOpen) smooth((queueMorph - QUEUE_SWAP_START) / QUEUE_SWAP_LENGTH)
+                    else smooth((queueMorph - 0.8f) / 0.2f)
                 videoAlpha = 1f - fade
                 coverGate = fade
                 if (queueMorph == goal && dt > 0f) endQueueMorph(cancelled = false)
