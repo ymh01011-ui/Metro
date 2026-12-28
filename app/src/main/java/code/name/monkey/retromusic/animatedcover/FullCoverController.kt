@@ -548,7 +548,8 @@ class FullCoverController(
             } else {
                 val goal = if (queueOpen) 1f else 0f
                 queueMorph = approach(queueMorph, goal, dt, QUEUE_MORPH_MS)
-                val fade = smooth((queueMorph - 0.8f) / 0.2f)
+                // quick, and done before the two settle: a late swap shows as a jump
+                val fade = smooth((queueMorph - QUEUE_SWAP_START) / QUEUE_SWAP_LENGTH)
                 videoAlpha = 1f - fade
                 coverGate = fade
                 if (queueMorph == goal && dt > 0f) endQueueMorph(cancelled = false)
@@ -1402,6 +1403,8 @@ class FullCoverController(
 
         // video <-> small cover (queue / lyrics): as long as the pager's own 350ms shrink
         private const val QUEUE_MORPH_MS = 350f
+        private const val QUEUE_SWAP_START = 0.4f
+        private const val QUEUE_SWAP_LENGTH = 0.18f
         private const val QUEUE_CORNER_DP = 8f
 
         // overlay: arrives over the mini card within the first 5% of the sheet's travel, stays

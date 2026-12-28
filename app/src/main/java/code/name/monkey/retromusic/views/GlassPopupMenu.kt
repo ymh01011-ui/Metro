@@ -127,6 +127,9 @@ private class GlassMenuWindow(
         val scroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
+            // rows fade out at the top and bottom while there are more of them that way
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(56))
             addView(column, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         layer.addView(
