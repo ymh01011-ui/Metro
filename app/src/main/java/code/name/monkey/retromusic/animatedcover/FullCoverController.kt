@@ -107,6 +107,11 @@ class FullCoverController(
     private var layoutRatio: Float? = null
     private val canvasLayout get() = layoutSource == VideoSource.SPOTIFY
 
+    /** A square video is shown like the square cover: the same place, corners and shadow. */
+    var isCard = false
+        private set
+    private var cardRadius = 0f
+
     /**
      * [albumId] is the key of the video: the album id for Apple's album video, or a negative
      * negative key for a Spotify Canvas or an upload of one song ([song] is set then). A
@@ -612,30 +617,44 @@ class FullCoverController(
     // (CANVAS_TOP_CROP). Apple's video is not touched.
 
     private fun updateVideoLayout() {
-        val source = content?.video?.albumId?.let { sourceOf(it) }
+        val video = content?.video
+        val from = video?.albumId?.let { sourceOf(it) }
+        val shape = video?.let { shownRatio(if (from == VideoSource.APPLE) 4f / 3f else 16f / 9f) }
+        val card = shape != null && isSquare(shape)
+        // a wide video is cropped into the same area as Apple's
+        val source = from.takeUnless { card || (shape != null && shape < SQUARE_MIN) }
         val ratio = when (source) {
             // a wide upload is cropped to 3:4, so the fade under the title still has room
             VideoSource.SPOTIFY ->
                 if (content?.video?.albumId?.let { isCustom(it) } == true) {
-                    shownRatio().coerceAtLeast(MIN_CUSTOM_RATIO)
-                } else shownRatio()
+                    shownRatio(16f / 9f).coerceAtLeast(MIN_CUSTOM_RATIO)
+                } else shownRatio(16f / 9f)
             else -> null
         }
-        if (source == layoutSource && ratio == layoutRatio) return
+        if (source == layoutSource && ratio == layoutRatio && card == isCard) return
         layoutSource = source
         layoutRatio = ratio
+        isCard = card
+        val density = container.resources.displayMetrics.density
+        cardRadius = if (card) {
+            container.resources.getDimension(
+                com.google.android.material.R.dimen.m3_card_corner_radius
+            )
+        } else 0f
+        container.elevation = if (card) CARD_ELEVATION_DP * density else 0f
+        container.invalidateOutline()
         onVideoLayout?.invoke(source, ratio)
         applyCanvasFraming()
     }
 
-    /** Height / width of the Canvas on screen: from the player, else its saved frame, else 9:16. */
-    private fun shownRatio(): Float {
+    /** Height / width of the video: from the player, else its saved frame, else [unknown]. */
+    private fun shownRatio(unknown: Float): Float {
         val size = content?.player?.videoSize
         if (size != null && size.width > 0 && size.height > 0) {
             return size.height / (size.width * size.pixelWidthHeightRatio)
         }
         val frame = content?.frame
-        return if (frame != null) frame.height / frame.width.toFloat() else 16f / 9f
+        return if (frame != null) frame.height / frame.width.toFloat() else unknown
     }
 
     private fun cropMatrix(bw: Int, bh: Int, vw: Int, vh: Int): Matrix {
@@ -1075,7 +1094,7 @@ class FullCoverController(
         val winTop = lerp(top0, 0f)
         val winBottom = lerp(top0 + winH0, h.toFloat())
         reveal.set(0, winTop.toInt(), w, winBottom.toInt())
-        revealRadius = lerp(9f * density, 0f) / s // outline is scaled with the view
+        revealRadius = lerp(9f * density, cardRadius) / s // outline is scaled with the view
 
         container.scaleX = s
         container.scaleY = s
@@ -1137,7 +1156,7 @@ class FullCoverController(
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(v: View, o: Outline) {
-                    if (reveal.isEmpty) o.setRect(0, 0, v.width, v.height)
+                    if (reveal.isEmpty) o.setRoundRect(0, 0, v.width, v.height, cardRadius)
                     else o.setRoundRect(reveal, revealRadius)
                     o.alpha = 0.55f * morphEase // strength of the shadow
                 }
@@ -1298,7 +1317,7 @@ class FullCoverController(
         val winTop = lerp(0f, top1)
         val winBottom = lerp(h.toFloat(), top1 + winH1)
         reveal.set(0, winTop.toInt(), w, winBottom.toInt())
-        revealRadius = lerp(0f, QUEUE_CORNER_DP * density) / s // the outline is scaled with the view
+        revealRadius = lerp(cardRadius, QUEUE_CORNER_DP * density) / s // the outline is scaled with the view
 
         container.scaleX = s
         container.scaleY = s
@@ -1321,6 +1340,8 @@ class FullCoverController(
             override fun getOutline(v: View, o: Outline) {
                 if (reveal.isEmpty) o.setRect(0, 0, v.width, v.height)
                 else o.setRoundRect(reveal, revealRadius)
+                if (reveal.isEmpty && isCard) o.setRoundRect(0, 0, v.width, v.height, cardRadius)
+                o.alpha = if (isCard) CARD_SHADOW else 1f
             }
         }
         container.addOnAttachStateChangeListener(attachListener)
@@ -1333,6 +1354,16 @@ class FullCoverController(
     }
 
     companion object {
+        private const val SQUARE_MIN = 0.85f
+        private const val CARD_ELEVATION_DP = 12f
+        private const val CARD_SHADOW = 0.55f
+
+        /** Height / width near 1. */
+        fun isSquare(ratio: Float) = ratio in SQUARE_MIN..1.15f
+
+        /** Wider than a square: cropped like Apple's video. */
+        fun isWide(ratio: Float) = ratio < SQUARE_MIN
+
         /** Share of the cropped part of a Canvas that is cut from the top (0.5 = centred, 0 = nothing). */
         const val CANVAS_TOP_CROP = 0.2f
 

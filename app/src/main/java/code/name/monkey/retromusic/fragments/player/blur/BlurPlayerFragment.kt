@@ -284,9 +284,28 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             if (root.width <= 0 || root.height <= 0) return
             percent = (root.width * ratio / root.height).coerceAtMost(1f)
         }
+        // A square video takes the square cover's place: inside the pager, 16dp from its edges
+        var side = 0
+        var top = 0
+        if (fullCover?.isCard == true) {
+            val cover = b.playerAlbumCoverFragment
+            if (cover.width <= 0 || root.height <= 0) return
+            val margin = (16 * resources.displayMetrics.density).toInt()
+            side = cover.left + margin
+            top = cover.top + margin
+            percent = (top + cover.width - 2 * margin) / root.height.toFloat()
+        }
+        val box = container.layoutParams as ViewGroup.MarginLayoutParams
+        if (box.topMargin != top || box.leftMargin != side) {
+            box.setMargins(side, top, side, 0)
+            container.layoutParams = box
+        }
         val params = guideline.layoutParams as ConstraintLayout.LayoutParams
         if (abs(params.guidePercent - percent) > 0.0005f) guideline.setGuidelinePercent(percent)
-        if (videoSource == VideoSource.SPOTIFY) {
+        if (fullCover?.isCard == true) {
+            // no fade: the whole card is opaque
+            container.setFadeStops(floatArrayOf(0f, 1f), floatArrayOf(1f, 1f))
+        } else if (videoSource == VideoSource.SPOTIFY) {
             updateCanvasFade(root)
         } else {
             container.setFadeStops(null, null)
@@ -344,7 +363,10 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         videoColors = videoFrame != null
         colorVideoSource = if (videoFrame != null) source else null
         coverColorsSongId = songId
-        videoFrameColor = videoFrame?.let { bottomColorOf(it) }
+        // behind a square video the liquid background stays, as behind the square cover
+        videoFrameColor = videoFrame
+            ?.takeUnless { FullCoverController.isSquare(it.height / it.width.toFloat()) }
+            ?.let { bottomColorOf(it) }
         if (videoFrame != null) {
             _binding?.liquidBackground?.setArtwork(videoFrame)
         } else {
@@ -375,8 +397,9 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         val fw = frame.width
         val fh = frame.height
         if (fw <= 0 || fh <= 0) return null
-        val isCanvas = colorVideoSource == VideoSource.SPOTIFY
-        val containerH = when (colorVideoSource) {
+        val isCanvas = colorVideoSource == VideoSource.SPOTIFY &&
+            !FullCoverController.isWide(fh / fw.toFloat())
+        val containerH = when (colorVideoSource.takeIf { isCanvas }) {
             // a Canvas is as tall as its own shape makes it at full width
             VideoSource.SPOTIFY ->
                 (w * fh / fw.toFloat()).coerceAtLeast(w * 4f / 3f).coerceAtMost(h.toFloat())

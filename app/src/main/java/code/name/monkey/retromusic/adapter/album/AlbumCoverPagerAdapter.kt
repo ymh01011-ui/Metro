@@ -170,7 +170,13 @@ class AlbumCoverPagerAdapter(
 
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
-            loadAlbumCover(albumCover = view.findViewById(R.id.player_image))
+            val image = view.findViewById<ImageView>(R.id.player_image)
+            // the shadow the cover has while the player is dragged stays when it is open
+            if (PreferenceUtil.nowPlayingScreen == Blur) {
+                (image.parent as? com.google.android.material.card.MaterialCardView)
+                    ?.cardElevation = 12 * resources.displayMetrics.density
+            }
+            loadAlbumCover(albumCover = image)
         }
 
         override fun onDestroyView() {
