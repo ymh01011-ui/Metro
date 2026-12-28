@@ -1284,6 +1284,8 @@ class FullCoverController(
 
     private fun endQueueMorph(cancelled: Boolean) {
         queueMorphMode = false
+        container.elevation =
+            if (isCard) CARD_ELEVATION_DP * container.resources.displayMetrics.density else 0f
         // open: the video is hidden behind the small cover; closed: it is the cover again
         videoLevel = if (queueOpen || cancelled) 0f else 1f
         if (cancelled && !queueOpen) coverLevels.clear()
@@ -1323,6 +1325,8 @@ class FullCoverController(
         reveal.set(0, winTop.toInt(), w, winBottom.toInt())
         revealRadius = lerp(cardRadius, QUEUE_CORNER_DP * density) / s // the outline is scaled with the view
 
+        val from = if (isCard) CARD_ELEVATION_DP else SMALL_ELEVATION_DP
+        container.elevation = lerp(from, SMALL_ELEVATION_DP) * density
         container.scaleX = s
         container.scaleY = s
         container.translationX = lerp(0f, (target.left - container.left).toFloat())
@@ -1345,7 +1349,12 @@ class FullCoverController(
                 if (reveal.isEmpty) o.setRect(0, 0, v.width, v.height)
                 else o.setRoundRect(reveal, revealRadius)
                 if (reveal.isEmpty && isCard) o.setRoundRect(0, 0, v.width, v.height, cardRadius)
-                o.alpha = if (isCard) CARD_SHADOW else 1f
+                // a full video only gets a shadow while it turns into the small cover
+                o.alpha = when {
+                    isCard -> CARD_SHADOW
+                    queueMorphMode -> CARD_SHADOW * queueMorph
+                    else -> 1f
+                }
             }
         }
         container.addOnAttachStateChangeListener(attachListener)
@@ -1359,8 +1368,9 @@ class FullCoverController(
 
     companion object {
         private const val SQUARE_MIN = 0.85f
-        private const val CARD_ELEVATION_DP = 12f
-        private const val CARD_SHADOW = 0.55f
+        const val CARD_ELEVATION_DP = 22f // as the dragged artwork (GHOST_Z_DP + 8)
+        const val CARD_SHADOW = 0.55f
+        private const val SMALL_ELEVATION_DP = 8f
 
         /** Height / width near 1. */
         fun isSquare(ratio: Float) = ratio in SQUARE_MIN..1.15f

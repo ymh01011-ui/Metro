@@ -999,6 +999,10 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     private val coverClipProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
             outline.setRoundRect(coverClipRect, coverClipRadiusLocal)
+            // no shadow for a cover that is not there (a video is in its place)
+            val card = whichFragment<PlayerAlbumCoverFragment>(R.id.playerAlbumCoverFragment)
+                .currentCoverImage()?.parent as? View
+            outline.alpha = FullCoverController.CARD_SHADOW * (card?.alpha ?: 1f)
         }
     }
 
@@ -1013,17 +1017,31 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         coverClipAnimator = null
         coverView.outlineProvider = coverClipProvider
         coverView.clipToOutline = true
+        // The same shadow travels with the cover (lighter once it is small), and the elevation
+        // keeps it above the lyrics, the queue and their buttons on the way
+        val density = resources.displayMetrics.density
+        val corner = resources.getDimension(R.dimen.m3_card_corner_radius)
+        val radius = if (disableAtEnd) corner else toRadius
+        val fromZ = coverView.elevation.takeIf { it > 0f }
+            ?: (FullCoverController.CARD_ELEVATION_DP * density)
+        val toZ = density * if (disableAtEnd) FullCoverController.CARD_ELEVATION_DP else 8f
+        if (coverClipRadiusLocal <= 0f) coverClipRadiusLocal = corner
+        coverView.elevation = fromZ
+        // taps on the small cover still go to the view that swallows them
+        _binding?.queueCoverTarget?.translationZ = 30 * density
         if (duration <= 0L) {
-            coverClipRadiusLocal = toRadius
+            coverClipRadiusLocal = radius
+            coverView.elevation = toZ
             coverView.invalidateOutline()
             if (disableAtEnd) disableCoverClip(coverView)
             return
         }
-        coverClipAnimator = ValueAnimator.ofFloat(coverClipRadiusLocal, toRadius).apply {
+        coverClipAnimator = ValueAnimator.ofFloat(coverClipRadiusLocal, radius).apply {
             this.duration = duration
             this.interpolator = interpolator
             addUpdateListener {
                 coverClipRadiusLocal = it.animatedValue as Float
+                coverView.elevation = fromZ + (toZ - fromZ) * it.animatedFraction
                 coverView.invalidateOutline()
             }
             if (disableAtEnd) {
@@ -1045,6 +1063,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     private fun disableCoverClip(coverView: View) {
         coverClipRadiusLocal = 0f
         coverView.clipToOutline = false
+        coverView.elevation = 0f // the card's own shadow takes over
         coverView.outlineProvider = ViewOutlineProvider.BACKGROUND
     }
 
