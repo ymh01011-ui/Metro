@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Content of EffectsPanelView (a vertical LinearLayout): the two big squares (left empty for
-     now), the preset capsule, and the sliders (added in code from item_effect_row). -->
+<!-- Content of EffectsPanelView (a vertical LinearLayout): the two tiles (sleep timer and
+     audio output), the preset capsule, and the sliders (added in code from item_effect_row). -->
 <merge xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
@@ -17,23 +17,21 @@
             android:orientation="vertical"
             app:layout_constraintGuide_percent="0.5" />
 
-        <FrameLayout
+        <code.name.monkey.retromusic.views.SleepTimerTileView
             android:id="@+id/effectsCardStart"
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:layout_marginEnd="8dp"
-            android:background="@drawable/bg_effects_card"
             app:layout_constraintDimensionRatio="8:7"
             app:layout_constraintEnd_toStartOf="@id/effectsMiddle"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
 
-        <FrameLayout
+        <code.name.monkey.retromusic.views.AudioOutputTileView
             android:id="@+id/effectsCardEnd"
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:layout_marginStart="8dp"
-            android:background="@drawable/bg_effects_card"
             app:layout_constraintDimensionRatio="8:7"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toEndOf="@id/effectsMiddle"

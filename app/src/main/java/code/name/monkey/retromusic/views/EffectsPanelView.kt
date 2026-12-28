@@ -29,8 +29,8 @@ import kotlin.math.ln
 import kotlin.math.pow
 
 /**
- * The effects panel of the Blur player (the middle button of the bottom row): two big squares
- * (empty for now), a choice between Original / Slowed + Reverb / Speed Up, and the sliders for
+ * The effects panel of the Blur player (the middle button of the bottom row): two tiles
+ * (sleep timer and audio output), a choice between Original / Slowed + Reverb / Speed Up, and the sliders for
  * speed, pitch, reverb, echo and 8D.
  *
  * Speed and pitch go to the player's playback settings the moment they change. Reverb, echo and 8D

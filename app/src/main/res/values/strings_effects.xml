@@ -11,4 +11,14 @@
     <string name="effects_reset">Reset</string>
     <string name="effects_off">Off</string>
     <string name="effects_reverb_unsupported">Reverb isn\'t available on this device</string>
+    <string name="effects_timer_stops_at">Stops %s</string>
+    <string name="effects_timer_end_of_song">End of song</string>
+    <string name="effects_timer_stopping">Stopping soon</string>
+    <string name="effects_output_this_phone">This phone</string>
+    <string name="effects_output_speaker">Speaker</string>
+    <string name="effects_output_bluetooth">Bluetooth</string>
+    <string name="effects_output_wired">Wired</string>
+    <string name="effects_output_headphones">Headphones</string>
+    <string name="effects_output_usb">USB audio</string>
+    <string name="effects_output_tv">HDMI</string>
 </resources>
