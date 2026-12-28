@@ -68,14 +68,13 @@
             android:text="@string/effects_speed_up" />
     </LinearLayout>
 
-    <!-- Four sliders show; the fifth (Echo) is under them and comes up when the list is dragged -->
+    <!-- The sliders take all the room down to the small cover, the rest comes up by dragging -->
     <code.name.monkey.retromusic.views.EffectsScrollView
         android:layout_width="match_parent"
-        android:layout_height="226dp"
+        android:layout_height="0dp"
         android:layout_marginTop="10dp"
-        android:fadingEdgeLength="22dp"
+        android:layout_weight="1"
         android:overScrollMode="never"
-        android:requiresFadingEdge="vertical"
         android:scrollbars="none">
 
         <LinearLayout
@@ -87,9 +86,4 @@
             android:paddingEnd="8dp" />
     </code.name.monkey.retromusic.views.EffectsScrollView>
 
-    <!-- What is left under the list -->
-    <Space
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1" />
 </merge>

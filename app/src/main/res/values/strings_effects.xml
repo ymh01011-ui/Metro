@@ -21,4 +21,24 @@
     <string name="effects_output_headphones">Headphones</string>
     <string name="effects_output_usb">USB audio</string>
     <string name="effects_output_tv">HDMI</string>
+    <string name="sleep_finish_song">Finish current song</string>
+    <string name="sleep_finish_song_hint">Don\'t cut off mid-track</string>
+    <string name="sleep_fade_out">Fade out</string>
+    <string name="sleep_fade_out_hint">Last 10 sec</string>
+    <string name="sleep_start">Start</string>
+    <string name="sleep_turn_off">Turn off</string>
+    <string name="sleep_left">left</string>
+    <string name="output_title">Audio output</string>
+    <string name="output_playing_here">%s \u00B7 Playing here</string>
+    <string name="output_other">Other devices</string>
+    <string name="output_other_hint">Bluetooth and speakers</string>
+    <string name="output_volume">Volume</string>
+    <string name="output_pipeline">Audio pipeline</string>
+    <string name="output_source">Source</string>
+    <string name="output_effects">Effects</string>
+    <string name="output_engine">Engine</string>
+    <string name="output_format">Output</string>
+    <string name="output_mixer">Device mixer</string>
+    <string name="output_by_android">Set by Android</string>
+    <string name="output_unknown">Unknown</string>
 </resources>

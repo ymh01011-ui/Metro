@@ -14,6 +14,9 @@
  */
 package code.name.monkey.retromusic.fragments.player.blur
 
+import code.name.monkey.retromusic.dialogs.SleepTimerSheet
+import code.name.monkey.retromusic.dialogs.AudioOutputSheet
+import androidx.fragment.app.DialogFragment
 import androidx.constraintlayout.widget.ConstraintLayout
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
@@ -192,6 +195,23 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
     private val binding get() = _binding!!
 
 
+    /** The two tiles of the effects panel open their sheets. */
+    private fun setUpEffectsTiles() {
+        val panel = _binding?.effectsPanel ?: return
+        panel.findViewById<View>(R.id.effectsCardStart)?.setOnClickListener {
+            showSheet(SleepTimerSheet(), "SLEEP_TIMER")
+        }
+        panel.findViewById<View>(R.id.effectsCardEnd)?.setOnClickListener {
+            showSheet(AudioOutputSheet(), "AUDIO_OUTPUT")
+        }
+    }
+
+    private fun showSheet(sheet: DialogFragment, tag: String) {
+        // a double tap must not open two
+        if (childFragmentManager.isStateSaved || childFragmentManager.findFragmentByTag(tag) != null) return
+        sheet.show(childFragmentManager, tag)
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentBlurBinding.bind(view)
@@ -208,6 +228,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         setUpSubFragments()
         setUpPlayerToolbar()
         setUpCircleButtons()
+        setUpEffectsTiles()
         binding.playerToolbar.drawAboveSystemBars()
         setUpFullCover()
         childFragmentManager.setFragmentResultListener(

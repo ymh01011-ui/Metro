@@ -213,7 +213,7 @@ abstract class AbsPlayerFragment(@LayoutRes layout: Int) : AbsMusicServiceFragme
             }
 
             R.id.action_sleep_timer -> {
-                SleepTimerDialog().show(parentFragmentManager, "SLEEP_TIMER")
+                SleepTimerSheet().show(parentFragmentManager, "SLEEP_TIMER")
                 return true
             }
 

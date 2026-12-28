@@ -13,17 +13,13 @@
  */
 package code.name.monkey.retromusic.views
 
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.os.SystemClock
 import android.text.format.DateFormat
 import android.util.AttributeSet
-import code.name.monkey.appthemehelper.util.VersionUtils
 import code.name.monkey.retromusic.R
-import code.name.monkey.retromusic.helper.MusicPlayerRemote
-import code.name.monkey.retromusic.service.MusicService
 import code.name.monkey.retromusic.util.PreferenceUtil
+import code.name.monkey.retromusic.util.SleepTimer
 import java.util.Date
 import java.util.Locale
 
@@ -52,12 +48,9 @@ class SleepTimerTileView @JvmOverloads constructor(
     }
 
     override fun refresh() {
-        // Int minus Int: the saved end time is an Int, this stays right when it wraps around
-        val left = PreferenceUtil.nextSleepTimerElapsedRealTime -
-            SystemClock.elapsedRealtime().toInt()
-        val scheduled = isScheduled()
+        val left = SleepTimer.remaining(context)
         when {
-            scheduled && left > 0 -> {
+            left > 0 -> {
                 val total = PreferenceUtil.lastSleepTimerValue * 60_000f
                 val stopsAt = DateFormat.getTimeFormat(context)
                     .format(Date(System.currentTimeMillis() + left))
@@ -68,7 +61,7 @@ class SleepTimerTileView @JvmOverloads constructor(
                 )
             }
             // The time is up and the service waits for the song to finish
-            MusicPlayerRemote.musicService?.pendingQuit == true -> showRunning(
+            SleepTimer.waitingForSongEnd -> showRunning(
                 context.getString(R.string.effects_timer_end_of_song),
                 context.getString(R.string.effects_timer_stopping),
                 0f,
@@ -87,16 +80,6 @@ class SleepTimerTileView @JvmOverloads constructor(
             R.drawable.ic_tile_moon, first, second,
             ring = ring, on = true, accent = INDIGO, hero = hero
         )
-    }
-
-    /** A cancelled timer (or one from before a restart of the phone) has no pending intent. */
-    private fun isScheduled(): Boolean {
-        val flags = PendingIntent.FLAG_NO_CREATE or
-            if (VersionUtils.hasMarshmallow()) PendingIntent.FLAG_IMMUTABLE else 0
-        return listOf(MusicService.ACTION_QUIT, MusicService.ACTION_PENDING_QUIT).any {
-            val intent = Intent(context, MusicService::class.java).setAction(it)
-            PendingIntent.getService(context, 0, intent, flags) != null
-        }
     }
 
     private fun countdown(seconds: Int): String {

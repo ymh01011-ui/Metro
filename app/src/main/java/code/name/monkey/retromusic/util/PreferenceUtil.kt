@@ -264,6 +264,12 @@ object PreferenceUtil {
 
     val isPauseOnZeroVolume get() = sharedPreferences.getBoolean(PAUSE_ON_ZERO_VOLUME, false)
 
+    var isSleepTimerFadeOut
+        get() = sharedPreferences.getBoolean("sleep_timer_fade_out", true)
+        set(value) = sharedPreferences.edit {
+            putBoolean("sleep_timer_fade_out", value)
+        }
+
     var isSleepTimerFinishMusic
         get() = sharedPreferences.getBoolean(
             SLEEP_TIMER_FINISH_SONG, false

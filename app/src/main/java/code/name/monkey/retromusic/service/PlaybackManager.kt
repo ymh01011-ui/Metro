@@ -80,6 +80,14 @@ class PlaybackManager(val context: Context) {
         }
     }
 
+    fun setVolume(volume: Float) {
+        playback?.setVolume(volume)
+    }
+
+    /** True when the Android MediaPlayer engine plays (crossfade); the others are ExoPlayer. */
+    val usesMediaPlayer: Boolean
+        get() = playback.let { it is MultiPlayer || it is CrossFadePlayer }
+
     fun pause(force: Boolean, onPause: () -> Unit) {
         if (playback != null && playback!!.isPlaying) {
             if (force) {

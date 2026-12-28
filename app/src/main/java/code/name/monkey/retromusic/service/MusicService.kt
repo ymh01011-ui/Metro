@@ -28,6 +28,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
+import android.os.SystemClock
+import android.os.Looper
+import android.os.Handler
 import android.os.*
 import android.os.Build.VERSION
 import android.os.Build.VERSION_CODES
@@ -50,6 +53,7 @@ import code.name.monkey.appthemehelper.util.VersionUtils
 import code.name.monkey.retromusic.*
 import code.name.monkey.retromusic.appwidgets.*
 import code.name.monkey.retromusic.R
+import code.name.monkey.retromusic.util.SleepTimer
 import code.name.monkey.retromusic.activities.LockScreenActivity
 import code.name.monkey.retromusic.appwidgets.*
 import code.name.monkey.retromusic.auto.AutoMediaIDHelper
@@ -704,6 +708,7 @@ class MusicService : MediaBrowserServiceCompat(),
                     }
 
                     ACTION_PENDING_QUIT -> pendingQuit = true
+                    ACTION_SLEEP_FADE -> startSleepFade()
                     TOGGLE_FAVORITE -> toggleFavorite()
                 }
             }
@@ -890,6 +895,43 @@ class MusicService : MediaBrowserServiceCompat(),
             }
         }
     }
+
+    private val sleepFadeHandler = Handler(Looper.getMainLooper())
+    private var sleepFadeEnd = 0L
+
+    private val sleepFadeStep = object : Runnable {
+        override fun run() {
+            val left = sleepFadeEnd - SystemClock.elapsedRealtime()
+            if (left > 0 && isPlaying) {
+                playbackManager.setVolume(left / SleepTimer.FADE_MS.toFloat())
+                sleepFadeHandler.postDelayed(this, 100L)
+            } else {
+                // Pause at once: the normal pause would fade again from full volume
+                pause(true)
+                playbackManager.setVolume(1f)
+                sleepFadeEnd = 0L
+                quit()
+            }
+        }
+    }
+
+    /** The last seconds of the sleep timer: the volume goes down, then the service stops. */
+    private fun startSleepFade() {
+        sleepFadeHandler.removeCallbacks(sleepFadeStep)
+        sleepFadeEnd = SystemClock.elapsedRealtime() + SleepTimer.FADE_MS
+        sleepFadeHandler.post(sleepFadeStep)
+    }
+
+    fun cancelSleepFade() {
+        if (sleepFadeEnd == 0L) return
+        sleepFadeHandler.removeCallbacks(sleepFadeStep)
+        sleepFadeEnd = 0L
+        playbackManager.setVolume(1f)
+    }
+
+    /** For the audio pipeline details. */
+    val usesMediaPlayer: Boolean
+        get() = playbackManager.usesMediaPlayer
 
     fun quit() {
         pause()
@@ -1542,6 +1584,7 @@ class MusicService : MediaBrowserServiceCompat(),
         const val ACTION_REWIND = "$RETRO_MUSIC_PACKAGE_NAME.rewind"
         const val ACTION_QUIT = "$RETRO_MUSIC_PACKAGE_NAME.quitservice"
         const val ACTION_PENDING_QUIT = "$RETRO_MUSIC_PACKAGE_NAME.pendingquitservice"
+        const val ACTION_SLEEP_FADE = "$RETRO_MUSIC_PACKAGE_NAME.sleepfade"
         const val INTENT_EXTRA_PLAYLIST = RETRO_MUSIC_PACKAGE_NAME + "intentextra.playlist"
         const val INTENT_EXTRA_SHUFFLE_MODE =
             "$RETRO_MUSIC_PACKAGE_NAME.intentextra.shufflemode"

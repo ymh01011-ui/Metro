@@ -141,7 +141,6 @@
         android:layoutDirection="ltr"
         android:paddingStart="27dp"
         android:paddingEnd="27dp"
-        android:paddingBottom="8dp"
         android:visibility="gone"
         app:layout_constraintBottom_toTopOf="@id/queueListBottomGuideline"
         app:layout_constraintEnd_toEndOf="parent"
