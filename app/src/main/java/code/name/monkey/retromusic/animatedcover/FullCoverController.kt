@@ -638,7 +638,7 @@ class FullCoverController(
         val density = container.resources.displayMetrics.density
         cardRadius = if (card) {
             container.resources.getDimension(
-                com.google.android.material.R.dimen.m3_card_corner_radius
+                R.dimen.m3_card_corner_radius
             )
         } else 0f
         container.elevation = if (card) CARD_ELEVATION_DP * density else 0f
