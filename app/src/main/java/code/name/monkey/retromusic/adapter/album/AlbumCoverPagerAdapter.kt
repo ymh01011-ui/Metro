@@ -14,9 +14,6 @@
  */
 package code.name.monkey.retromusic.adapter.album
 
-import code.name.monkey.retromusic.animatedcover.FullCoverController
-import android.view.ViewOutlineProvider
-import android.graphics.Outline
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -177,7 +174,7 @@ class AlbumCoverPagerAdapter(
             // the shadow the cover has while the player is dragged stays when it is open
             if (PreferenceUtil.nowPlayingScreen == Blur) {
                 (image.parent as? com.google.android.material.card.MaterialCardView)
-                    ?.let { addPlayerShadow(it) }
+                    ?.cardElevation = 12 * resources.displayMetrics.density
             }
             loadAlbumCover(albumCover = image)
         }
@@ -185,27 +182,6 @@ class AlbumCoverPagerAdapter(
         override fun onDestroyView() {
             super.onDestroyView()
             colorReceiver = null
-        }
-
-        /** The shadow the artwork has while the player is dragged, kept once it is open. */
-        private fun addPlayerShadow(card: com.google.android.material.card.MaterialCardView) {
-            card.cardElevation =
-                FullCoverController.CARD_ELEVATION_DP * resources.displayMetrics.density
-            card.outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, card.radius)
-                    outline.alpha = FullCoverController.CARD_SHADOW
-                }
-            }
-            // the shadow reaches past the page: nothing up to the pager may cut it
-            card.post {
-                var parent = card.parent as? ViewGroup
-                while (parent != null && parent.id != R.id.playerAlbumCoverFragment) {
-                    parent.clipChildren = false
-                    parent = parent.parent as? ViewGroup
-                }
-                parent?.clipChildren = false
-            }
         }
 
         /** The cover picked for [songId] changed. */

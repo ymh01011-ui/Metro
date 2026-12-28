@@ -125,6 +125,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         const val CANVAS_RAMP_STEPS = 16
 
         // Gap between the end of the list (where its fade reaches zero) and the small cover
+        private const val PANEL_WAIT_MS = 230L // the cover is nearly in place by then
         const val LIST_BOTTOM_GAP_DP = 6f
     }
 
@@ -662,15 +663,21 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         showPanelContent(which, true)
     }
 
-    private fun showPanelContent(which: Panel, animate: Boolean) {
+    private fun showPanelContent(which: Panel, animate: Boolean, opening: Boolean = false) {
         val list = _binding?.queueRecyclerView ?: return
         val lyrics = _binding?.lyricsView ?: return
         val effects = _binding?.effectsPanel ?: return
         val d = resources.displayMetrics.density
         val duration = if (animate) 350L else 0L
         panel = which
-        translation?.panelVisible = which == Panel.LYRICS
-        karaoke?.panelVisible = which == Panel.LYRICS
+        val wait = if (opening && animate) PANEL_WAIT_MS else 0L
+        val buttons = Runnable {
+            translation?.panelVisible = which == Panel.LYRICS
+            karaoke?.panelVisible = which == Panel.LYRICS
+        }
+        view?.removeCallbacks(pendingButtons)
+        pendingButtons = buttons
+        if (wait > 0L) view?.postDelayed(buttons, wait) else buttons.run()
         val shown: View = when (which) {
             Panel.QUEUE -> list
             Panel.LYRICS -> lyrics
@@ -695,7 +702,8 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             }
             Panel.EFFECTS -> effects.refresh()
         }
-        shown.animate().setStartDelay(duration / 4).alpha(1f).setDuration(duration).start()
+        shown.animate().setStartDelay(if (wait > 0L) wait else duration / 4).alpha(1f)
+            .setDuration(if (wait > 0L) 200L else duration).start()
         hidden.forEach { view ->
             view.animate().setStartDelay(0).alpha(0f).setDuration(duration * 2 / 3)
                 .withEndAction { if (!queueMode || panel == which) view.visibility = View.GONE }
@@ -703,14 +711,17 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         }
     }
 
+    private var pendingButtons: Runnable? = null
+
     private fun hidePanelContent(duration: Long) {
+        view?.removeCallbacks(pendingButtons)
         translation?.panelVisible = false
         karaoke?.panelVisible = false
         listOfNotNull<View>(
             _binding?.queueRecyclerView, _binding?.lyricsView, _binding?.effectsPanel
         ).forEach { v ->
             v.animate().cancel()
-            v.animate().setStartDelay(0).alpha(0f).setDuration(duration * 2 / 3)
+            v.animate().setStartDelay(0).alpha(0f).setDuration(duration / 4) // gone first
                 .withEndAction { if (!queueMode) v.visibility = View.GONE }
                 .start()
         }
@@ -878,7 +889,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             target.isClickable = true
 
             // Queue list or lyrics, in the same place
-            showPanelContent(which, animate)
+            showPanelContent(which, animate, opening = true)
 
             // After the opening animation, keep the queue layout pinned against anything that
             // moves these views (sheet drag, etc.)
@@ -1002,7 +1013,7 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
             // no shadow for a cover that is not there (a video is in its place)
             val card = whichFragment<PlayerAlbumCoverFragment>(R.id.playerAlbumCoverFragment)
                 .currentCoverImage()?.parent as? View
-            outline.alpha = FullCoverController.CARD_SHADOW * (card?.alpha ?: 1f)
+            outline.alpha = card?.alpha ?: 1f
         }
     }
 
@@ -1017,26 +1028,18 @@ class BlurPlayerFragment : AbsPlayerFragment(R.layout.fragment_blur),
         coverClipAnimator = null
         coverView.outlineProvider = coverClipProvider
         coverView.clipToOutline = true
-        // The same shadow travels with the cover (lighter once it is small), and the elevation
-        // keeps it above the lyrics, the queue and their buttons on the way
         val density = resources.displayMetrics.density
-        val corner = resources.getDimension(R.dimen.m3_card_corner_radius)
-        val radius = if (disableAtEnd) corner else toRadius
-        val fromZ = coverView.elevation.takeIf { it > 0f }
-            ?: (FullCoverController.CARD_ELEVATION_DP * density)
-        val toZ = density * if (disableAtEnd) FullCoverController.CARD_ELEVATION_DP else 8f
-        if (coverClipRadiusLocal <= 0f) coverClipRadiusLocal = corner
-        coverView.elevation = fromZ
-        // taps on the small cover still go to the view that swallows them
-        _binding?.queueCoverTarget?.translationZ = 30 * density
+        val full = FullCoverController.CARD_ELEVATION_DP * density
+        val fromZ = coverView.elevation.takeIf { it > 0f } ?: full
+        val toZ = if (disableAtEnd) full else 3 * density
+        coverView.elevation = if (duration <= 0L) toZ else fromZ
         if (duration <= 0L) {
-            coverClipRadiusLocal = radius
-            coverView.elevation = toZ
+            coverClipRadiusLocal = toRadius
             coverView.invalidateOutline()
             if (disableAtEnd) disableCoverClip(coverView)
             return
         }
-        coverClipAnimator = ValueAnimator.ofFloat(coverClipRadiusLocal, radius).apply {
+        coverClipAnimator = ValueAnimator.ofFloat(coverClipRadiusLocal, toRadius).apply {
             this.duration = duration
             this.interpolator = interpolator
             addUpdateListener {

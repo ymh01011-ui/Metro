@@ -1,5 +1,7 @@
 package code.name.monkey.retromusic.views
 
+import code.name.monkey.retromusic.fragments.NowPlayingScreen
+import code.name.monkey.retromusic.util.PreferenceUtil
 import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.RectF
@@ -543,10 +545,11 @@ class NowPlayingChoreographer(
         ghost.translationY = lerp(from.top.toFloat(), to.top.toFloat(), e)
         // the outline is scaled with the view: divide to get the radius that is actually seen
         outlineRadius = lerp(fromRadius, toRadius, e) / sx
-        outlineAlpha = 0.55f * e
+        val blur = PreferenceUtil.nowPlayingScreen == NowPlayingScreen.Blur
+        outlineAlpha = if (blur) e else 0.55f * e
         ghost.invalidateOutline()
         // always above the mini player (GlassHelper gives it 9dp of elevation), shadow grows with e
-        ghost.elevation = dp(BASE_Z_DP) + dp(8f) * e
+        ghost.elevation = dp(BASE_Z_DP) + dp(if (blur) -2f else 8f) * e
     }
 
     private fun bind(card: View, image: View, big: View): Boolean {
