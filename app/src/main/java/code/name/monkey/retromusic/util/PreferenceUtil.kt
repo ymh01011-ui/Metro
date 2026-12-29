@@ -742,6 +742,9 @@ object PreferenceUtil {
     val isCustomFont
         get() = sharedPreferences.getBoolean(CUSTOM_FONT, false)
 
+    val fontSizePercent
+        get() = sharedPreferences.getInt(FONT_SIZE_PERCENT, 100)
+
     val isSnowFalling
         get() = sharedPreferences.getBoolean(SNOWFALL, false)
 

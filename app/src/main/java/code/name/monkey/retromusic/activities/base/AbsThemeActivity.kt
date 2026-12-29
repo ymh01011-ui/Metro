@@ -114,11 +114,13 @@ abstract class AbsThemeActivity : ATHToolbarActivity(), Runnable {
         // tablets keep their own layouts
         if (width >= TABLET_WIDTH_DP) return this
         val scale = (width / DESIGN_WIDTH_DP.toFloat()).coerceAtLeast(1f)
-        if (scale == 1f && current.fontScale <= 1f) return this
+        // some phones report a larger font than their own settings show: never go above 1,
+        // a smaller system font stays. The size chosen in Metro's settings applies on top.
+        val textScale =
+            current.fontScale.coerceAtMost(1f) * PreferenceUtil.fontSizePercent / 100f
+        if (scale == 1f && textScale == current.fontScale) return this
         val override = Configuration().apply {
-            // some phones report a larger font than their own settings show: never go above 1,
-            // a smaller font chosen by the user stays
-            fontScale = current.fontScale.coerceAtMost(1f)
+            fontScale = textScale
             densityDpi = (current.densityDpi * scale).roundToInt()
             screenWidthDp = (current.screenWidthDp / scale).roundToInt()
             screenHeightDp = (current.screenHeightDp / scale).roundToInt()

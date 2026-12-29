@@ -127,6 +127,14 @@ class ThemeSettingsFragment : AbsSettingsFragment() {
             true
         }
 
+        findPreference<Preference>(FONT_SIZE_PERCENT)?.setOnPreferenceChangeListener { _, _ ->
+            // the other screens pick the new size up when they come back
+            ThemeStore.markChanged(requireContext())
+            // posted: the new value is saved only after this returns
+            view?.post { restartActivity() }
+            true
+        }
+
         val adaptiveColor: ATESwitchPreference? = findPreference(ADAPTIVE_COLOR_APP)
         adaptiveColor?.isEnabled =
             PreferenceUtil.nowPlayingScreen in listOf(Normal, Material, Flat)

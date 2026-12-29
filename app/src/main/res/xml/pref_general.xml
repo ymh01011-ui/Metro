@@ -80,6 +80,15 @@
             android:layout="@layout/list_item_view_switch"
             android:summary="@string/pref_summary_colored_app_shortcuts"
             android:title="@string/pref_title_app_shortcuts" />
+
+        <androidx.preference.SeekBarPreference
+            android:defaultValue="100"
+            android:key="font_size_percent"
+            android:max="120"
+            android:title="@string/pref_title_font_size"
+            app:min="80"
+            app:seekBarIncrement="5"
+            app:showSeekBarValue="true" />
     </code.name.monkey.appthemehelper.common.prefs.supportv7.ATEPreferenceCategory>
 
     <code.name.monkey.appthemehelper.common.prefs.supportv7.ATEPreferenceCategory
