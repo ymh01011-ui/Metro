@@ -369,8 +369,13 @@ object GlassHelper {
             // Frost is in dp of blur (sigma), Colour boosts saturation: 0% = 1.0x, 100% = 2.0x
             layer.blurSigmaPx = (PreferenceUtil.glassFrost * density * 0.6f).coerceAtLeast(0.5f)
             layer.saturation = 1f + PreferenceUtil.glassColour.coerceIn(0, 100) / 100f
+            // solid glass is tinted towards the theme (as in the reference), not veiled white:
+            // Film 50 is a 40% tint
+            val colour = if (layer.bends) Color.parseColor(if (dark) "#121212" else "#FAFAFA")
+                else filmColor
+            val alpha = if (layer.bends) film * 204 / 100 else filmAlpha
             layer.filmColor = ColorUtils.setAlphaComponent(
-                filmColor, (filmAlpha * layer.filmFactor).toInt().coerceIn(0, 255)
+                colour, (alpha * layer.filmFactor).toInt().coerceIn(0, 255)
             )
         } else {
             // No blur (Fastest, or below Android 12): a flat translucent surface

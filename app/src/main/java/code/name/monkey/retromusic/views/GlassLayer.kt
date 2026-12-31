@@ -84,7 +84,6 @@ class GlassLayer(context: Context) : FrameLayout(context) {
     private var lensFailed = false
     private val rings = GlassRefraction.Rings()
     private val rim = GlassRefraction.Rim()
-    private val room = GlassRefraction.Room()
 
     /** true when this pill is drawn as a solid piece of glass (then it has its own rim) */
     val bends: Boolean
@@ -251,16 +250,65 @@ class GlassLayer(context: Context) : FrameLayout(context) {
     }
 
     private var lastScroll = 0L
-    private val scrollListener =
-        ViewTreeObserver.OnScrollChangedListener { lastScroll = SystemClock.uptimeMillis() }
+    private var lastChange = 0L
+    private val seen = IntArray(4)
+    private val now = IntArray(2)
+
+    private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
+        lastScroll = SystemClock.uptimeMillis()
+        pageChanged()
+    }
+    private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { pageChanged() }
+
+    /** a pill or a page that is being moved (not scrolled or laid out) shows up only here */
+    private val moveListener = ViewTreeObserver.OnPreDrawListener {
+        val root = backdrop
+        if (live && root != null && isShown) {
+            getLocationInWindow(now)
+            val x = now[0]
+            val y = now[1]
+            root.getLocationInWindow(now)
+            if (x != seen[0] || y != seen[1] || now[0] != seen[2] || now[1] != seen[3]) {
+                seen[0] = x
+                seen[1] = y
+                seen[2] = now[0]
+                seen[3] = now[1]
+                pageChanged()
+            }
+        }
+        true
+    }
+
+    private fun pageChanged() {
+        lastChange = SystemClock.uptimeMillis()
+        if (live) invalidate()
+    }
+
+    /**
+     * Full speed only for a moment after the page or the pill moved. At rest a slow refresh is
+     * enough to pick up anything no listener reported. A backdrop in another window (dialogs) is
+     * not reported at all, so that one keeps drawing every frame.
+     */
+    private fun scheduleNextDraw() {
+        if (screenCoords || SystemClock.uptimeMillis() - lastChange < ACTIVE_MS) {
+            postInvalidateOnAnimation()
+        } else {
+            postInvalidateDelayed(IDLE_REFRESH_MS)
+        }
+    }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         viewTreeObserver.addOnScrollChangedListener(scrollListener)
+        viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+        viewTreeObserver.addOnPreDrawListener(moveListener)
+        lastChange = SystemClock.uptimeMillis()
     }
 
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnScrollChangedListener(scrollListener)
+        viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+        viewTreeObserver.removeOnPreDrawListener(moveListener)
         toneAnimator?.cancel()
         super.onDetachedFromWindow()
     }
@@ -276,10 +324,8 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             val strength =
                 if (refracts) PreferenceUtil.glassRefraction.coerceIn(0, 100) / 100f else 0f
             val shift = strength * GlassRefraction.MAX_SHIFT_DP * density
-            val band = minOf(GlassRefraction.BAND_DP * density, minOf(width, height) * 0.45f)
-            // the bent rim reads outside the pill too, so the node has to reach that far
-            val margin =
-                if (contained) 0 else maxOf(ceil(blurSigmaPx * 3f).toInt(), ceil(shift).toInt())
+            val band = minOf(GlassRefraction.BAND_DP * density, minOf(width, height) * 0.5f)
+            val margin = if (contained) 0 else ceil(blurSigmaPx * 3f).toInt()
             // Blurred glass hides fine detail anyway, so the page is recorded and blurred at a
             // fraction of its size (1/3 at most) and scaled back up. Light blur stays full size.
             val down = (blurSigmaPx / SIGMA_PER_STEP).coerceIn(1f, MAX_DOWNSCALE)
@@ -303,10 +349,6 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             }
             val left = (here[0] - there[0]).toFloat()
             val top = (here[1] - there[1]).toFloat()
-            room.set(
-                left / down, top / down,
-                (root.width - left - width) / down, (root.height - top - height) / down
-            )
             val smallRadius = GlassRefraction.cornerOf(this) / down
 
             var useRings = shift > 0f
@@ -317,7 +359,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
                         ?: GlassRefraction.Lens().also { lens = it }
                     nodeEffect = current.effect(
                         nodeEffect, smallMargin, smallWidth, smallHeight,
-                        smallRadius, smallBand, smallShift, room
+                        smallRadius, smallBand, smallShift
                     )
                     useRings = false
                 } catch (e: IllegalArgumentException) {
@@ -355,7 +397,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
                 val scrolling = SystemClock.uptimeMillis() - lastScroll < SCROLL_SETTLE_MS
                 rings.draw(
                     canvas, glass, smallMargin, smallWidth, smallHeight, smallRadius,
-                    smallBand, smallShift, room, if (scrolling) SCROLL_STEPS else STILL_STEPS
+                    smallBand, smallShift, if (scrolling) SCROLL_STEPS else STILL_STEPS
                 )
             }
             canvas.restore()
@@ -367,8 +409,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             canvas.drawColor(Color.argb((lightness * LIGHT_VEIL_ALPHA).toInt(), 0, 0, 0))
         }
 
-        // the page behind keeps moving: draw again on the next frame
-        if (live) postInvalidateOnAnimation()
+        if (live) scheduleNextDraw()
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
@@ -447,7 +488,10 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         private const val SIGMA_PER_STEP = 2.5f
         private const val MAX_DOWNSCALE = 3f
 
-        private const val STILL_STEPS = 16
+        private const val ACTIVE_MS = 400L
+        private const val IDLE_REFRESH_MS = 300L
+
+        private const val STILL_STEPS = 14
         private const val SCROLL_STEPS = 7
         /** the page counts as scrolling until this long after its last scroll */
         private const val SCROLL_SETTLE_MS = 120L
