@@ -22,11 +22,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Experimental Android 12 version of the lens: the page under the pill is drawn into a
+ * Android 12 version of the lens: the page under the pill is drawn into a
  * [SurfaceTexture] and an OpenGL ES shader bends it, the same maths as the AGSL one.
- *
- * The picture reaches the screen a frame or two after the page did. [offset] is how far the
- * shader shifts it to make up for that while the page scrolls.
  */
 @SuppressLint("ViewConstructor")
 class GlassGlView(context: Context, private val onFailed: () -> Unit) :
@@ -42,7 +39,6 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         var radius = 0f
         var band = 0f
         var shift = 0f
-        var offset = 0f
         var film = 0
 
         fun copy(from: Frame) {
@@ -54,13 +50,11 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
             radius = from.radius
             band = from.band
             shift = from.shift
-            offset = from.offset
             film = from.film
         }
     }
 
-    private val thread = HandlerThread("metro-glass-gl").apply { start() }
-    private val handler = Handler(thread.looper)
+    private val handler = sharedHandler
 
     // GL thread only
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -114,14 +108,6 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         }
     }
 
-    /** Draws the last input again, shifted by [offset]. UI thread. */
-    fun redraw(offset: Float) {
-        handler.post {
-            frame.offset = offset
-            render()
-        }
-    }
-
     override fun onSurfaceTextureAvailable(output: SurfaceTexture, width: Int, height: Int) {
         handler.post {
             outputWidth = width
@@ -148,8 +134,7 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
             stop()
             output.release()
         }
-        // after release() the thread is gone, so the view has to free it itself
-        return released
+        return false
     }
 
     override fun onSurfaceTextureUpdated(output: SurfaceTexture) = Unit
@@ -157,14 +142,11 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
     fun release() {
         released = true
         surface = null
-        handler.post {
-            stop()
-            thread.quitSafely()
-        }
+        handler.post { stop() }
     }
 
     private fun fail(e: Exception) {
-        Log.w("GlassGl", "OpenGL glass failed, going back to rings", e)
+        Log.w("GlassGl", "OpenGL glass failed, going back to plain blur", e)
         surface = null
         post { if (!released) onFailed() }
     }
@@ -216,6 +198,8 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         val buffer = SurfaceTexture(texture)
         buffer.setOnFrameAvailableListener({
             try {
+                // other glasses share this thread, so take the context back first
+                if (it !== input || !current()) return@setOnFrameAvailableListener
                 it.updateTexImage()
                 it.getTransformMatrix(texMatrix)
                 hasInput = true
@@ -241,7 +225,7 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
     }
 
     private fun render() {
-        if (!hasInput || eglSurface == EGL14.EGL_NO_SURFACE) return
+        if (!hasInput || eglSurface == EGL14.EGL_NO_SURFACE || !current()) return
         GLES20.glViewport(0, 0, outputWidth, outputHeight)
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -251,7 +235,7 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         GLES20.glUniformMatrix4fv(at("matrix"), 1, false, texMatrix, 0)
         GLES20.glUniform2f(at("size"), outputWidth.toFloat(), outputHeight.toFloat())
         GLES20.glUniform2f(at("inputSize"), frame.inputWidth * frame.down, frame.inputHeight * frame.down)
-        GLES20.glUniform2f(at("margin"), frame.marginX, frame.marginY + frame.offset)
+        GLES20.glUniform2f(at("margin"), frame.marginX, frame.marginY)
         GLES20.glUniform1f(at("radius"), frame.radius)
         GLES20.glUniform1f(at("band"), frame.band.coerceAtLeast(1f))
         GLES20.glUniform1f(at("shift"), frame.shift)
@@ -269,6 +253,9 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
     }
+
+    private fun current() = eglSurface != EGL14.EGL_NO_SURFACE &&
+        EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
 
     private fun stop() {
         surface?.release()
@@ -289,6 +276,10 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
     }
 
     private companion object {
+        val sharedHandler by lazy {
+            Handler(HandlerThread("metro-glass-gl").apply { start() }.looper)
+        }
+
         val quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()
             .apply {
                 put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))

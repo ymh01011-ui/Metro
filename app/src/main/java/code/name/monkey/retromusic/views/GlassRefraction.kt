@@ -5,20 +5,16 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.RenderEffect
-import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.pow
-import kotlin.math.sqrt
 
 /**
  * The "solid piece of glass" look of a pill: near the rim the glass bends what is under it, and
@@ -26,8 +22,8 @@ import kotlin.math.sqrt
  *
  * The bend follows the lens of Kyant0/backdrop (Apache 2.0, https://github.com/Kyant0/backdrop):
  * a quarter circle profile that reads from further inside the pill, leaning towards its centre.
- * Android 13+ runs it as an AGSL shader after the blur. Android 12 has no AGSL, so [Rings]
- * imitates it by drawing the same RenderNode again in thin bands along the rim.
+ * Android 13+ runs it as an AGSL shader after the blur. Android 12 has no AGSL and runs the same
+ * maths in OpenGL ES, see [GlassGlView].
  */
 object GlassRefraction {
 
@@ -87,112 +83,6 @@ object GlassRefraction {
             return RenderEffect.createChainEffect(
                 RenderEffect.createRuntimeShaderEffect(shader, "content"), blurred
             )
-        }
-    }
-
-    /** Android 12: draws the bent rim over an already drawn node. */
-    class Rings {
-        private val path = Path()
-        private val oval = RectF()
-
-        /**
-         * The canvas is in the pill's own coordinates and [node] starts [margin] px above and
-         * left of the pill.
-         */
-        @RequiresApi(Build.VERSION_CODES.S)
-        fun draw(
-            canvas: Canvas,
-            node: RenderNode,
-            margin: Int,
-            width: Float,
-            height: Float,
-            radius: Float,
-            band: Float,
-            shift: Float,
-            steps: Int,
-        ) {
-            val w = width
-            val h = height
-            val r = radius
-            val reach = minOf(band, r)
-            if (reach <= 0f) return
-            for (i in 0 until steps) {
-                // the curve is steepest at the rim, so the bands are thinnest there
-                val a = reach * (i.toFloat() / steps).pow(2)
-                val b = reach * ((i + 1f) / steps).pow(2)
-                val mid = (a + b) / 2f
-                val x = 1f - mid / band
-                val d = shift * (1f - sqrt(1f - x * x))
-                if (d < 0.05f) continue
-                // the lean towards the centre, as a slight stretch along the edge
-                val alongX = w / 2f / (w / 2f - minOf(d * 0.5f, w / 4f))
-                val alongY = h / 2f / (h / 2f - minOf(d * 0.5f, h / 4f))
-
-                // flat edges: read straight from further inside
-                if (w - 2 * r >= 0.5f) {
-                    strip(canvas, node, margin, r, a, w - r, b, 0f, -d, alongX, 1f, w / 2f, h / 2f)
-                    strip(canvas, node, margin, r, h - b, w - r, h - a, 0f, d, alongX, 1f, w / 2f, h / 2f)
-                }
-                if (h - 2 * r >= 0.5f) {
-                    strip(canvas, node, margin, a, r, b, h - r, -d, 0f, 1f, alongY, w / 2f, h / 2f)
-                    strip(canvas, node, margin, w - b, r, w - a, h - r, d, 0f, 1f, alongY, w / 2f, h / 2f)
-                }
-
-                // round parts: scaling around the corner centre reads further in radially
-                val mr = r - mid
-                if (mr <= 0f) continue
-                val scale = mr / maxOf(mr - d, mr * 0.35f)
-                val outer = r - a
-                val inner = (r - b).coerceAtLeast(0f)
-                if (h - 2 * r < 0.5f) {
-                    // a pill: each end is one half circle
-                    arc(canvas, node, margin, r, h / 2f, outer, inner, 90f, 180f, scale)
-                    arc(canvas, node, margin, w - r, h / 2f, outer, inner, 270f, 180f, scale)
-                } else {
-                    arc(canvas, node, margin, r, r, outer, inner, 180f, 90f, scale)
-                    arc(canvas, node, margin, w - r, r, outer, inner, 270f, 90f, scale)
-                    arc(canvas, node, margin, w - r, h - r, outer, inner, 0f, 90f, scale)
-                    arc(canvas, node, margin, r, h - r, outer, inner, 90f, 90f, scale)
-                }
-            }
-        }
-
-        @RequiresApi(Build.VERSION_CODES.S)
-        private fun strip(
-            canvas: Canvas, node: RenderNode, margin: Int,
-            left: Float, top: Float, right: Float, bottom: Float, dx: Float, dy: Float,
-            sx: Float, sy: Float, px: Float, py: Float,
-        ) {
-            canvas.save()
-            canvas.clipRect(left, top, right, bottom)
-            canvas.scale(sx, sy, px, py)
-            canvas.translate(dx - margin, dy - margin)
-            canvas.drawRenderNode(node)
-            canvas.restore()
-        }
-
-        @RequiresApi(Build.VERSION_CODES.S)
-        private fun arc(
-            canvas: Canvas, node: RenderNode, margin: Int,
-            cx: Float, cy: Float, outer: Float, inner: Float, start: Float, sweep: Float,
-            scale: Float,
-        ) {
-            path.rewind()
-            oval.set(cx - outer, cy - outer, cx + outer, cy + outer)
-            path.arcTo(oval, start, sweep, true)
-            if (inner > 0f) {
-                oval.set(cx - inner, cy - inner, cx + inner, cy + inner)
-                path.arcTo(oval, start + sweep, -sweep, false)
-            } else {
-                path.lineTo(cx, cy)
-            }
-            path.close()
-            canvas.save()
-            canvas.clipPath(path)
-            canvas.scale(scale, scale, cx, cy)
-            canvas.translate(-margin.toFloat(), -margin.toFloat())
-            canvas.drawRenderNode(node)
-            canvas.restore()
         }
     }
 

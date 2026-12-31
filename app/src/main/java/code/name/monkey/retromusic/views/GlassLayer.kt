@@ -18,7 +18,6 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import androidx.core.graphics.ColorUtils
-import androidx.core.view.ScrollingView
 import code.name.monkey.retromusic.util.PreferenceUtil
 import com.google.android.material.color.MaterialColors
 import kotlin.math.ceil
@@ -80,26 +79,22 @@ class GlassLayer(context: Context) : FrameLayout(context) {
      */
     var cheapFade = false
 
-    /** true = the rim of this pill bends the page behind it (strength: the Refraction setting) */
-    var refracts = false
+    /** true = the rim of this glass bends the page behind it (strength: the Refraction setting) */
+    var refracts = true
 
     private var lens: Any? = null
     private var lensFailed = false
-    private val rings = GlassRefraction.Rings()
     private val rim = GlassRefraction.Rim()
     private val depth = GlassRefraction.Depth()
 
-    // the experimental OpenGL engine (Android 12), see GlassGlView
+    // Android 12 bends with OpenGL, see GlassGlView
     private var gl: GlassGlView? = null
     private var glNode: RenderNode? = null
     private val glFrame = GlassGlView.Frame()
     private var glBroken = false
     private var glCount = 0
-    private var glCapturedScroll = 0
-    private var glWasStill = false
-    private var scroller: View? = null
-    private var scrollAt = 0
-    private var scrollStep = 0
+    private val region = Rect()
+    private val other = Rect()
 
     /** true when this pill is drawn as a solid piece of glass (then it has its own rim) */
     val bends: Boolean
@@ -269,13 +264,11 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         onToneExtra?.invoke(value)
     }
 
-    private var lastScroll = 0L
     private var lastChange = 0L
     private val seen = IntArray(4)
     private val now = IntArray(2)
 
     private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
-        lastScroll = SystemClock.uptimeMillis()
         pageChanged()
     }
     private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { pageChanged() }
@@ -335,7 +328,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             post { removeView(it) }
         }
         gl = null
-        scroller = null
+        glCount = 0
         super.onDetachedFromWindow()
     }
 
@@ -349,7 +342,10 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             val density = resources.displayMetrics.density
             val strength =
                 if (refracts) PreferenceUtil.glassRefraction.coerceIn(0, 100) / 100f else 0f
-            val shift = strength * GlassRefraction.MAX_SHIFT_DP * density
+            // small round buttons bend less, or the whole of them would be rim
+            val shift = minOf(
+                strength * GlassRefraction.MAX_SHIFT_DP * density, minOf(width, height) * 0.5f
+            )
             val band = minOf(GlassRefraction.BAND_DP * density, minOf(width, height) * 0.5f)
             val margin = if (contained) 0 else ceil(blurSigmaPx * 3f).toInt()
             // Blurred glass hides fine detail anyway, so the page is recorded and blurred at a
@@ -377,19 +373,15 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             val top = (here[1] - there[1]).toFloat()
             val smallRadius = GlassRefraction.cornerOf(this) / down
 
-            val engine = engine(shift)
-            if (engine != ENGINE_RINGS && drawWithGl(
-                    root, engine, margin, down, w, h, left, top, shift, band
-                )
+            if (shift > 0f && usesGl() &&
+                drawWithGl(root, margin, down, w, h, left, top, shift, band)
             ) {
                 scheduleNextDraw()
                 return
             }
-            if (engine == ENGINE_RINGS) hideGl()
 
-            var useRings = shift > 0f
             var nodeEffect = currentEffect(blurSigmaPx / down)
-            if (useRings && !lensFailed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (shift > 0f && !lensFailed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 try {
                     val current = lens as? GlassRefraction.Lens
                         ?: GlassRefraction.Lens().also { lens = it }
@@ -397,9 +389,8 @@ class GlassLayer(context: Context) : FrameLayout(context) {
                         nodeEffect, smallMargin, smallWidth, smallHeight,
                         smallRadius, smallBand, smallShift
                     )
-                    useRings = false
                 } catch (e: IllegalArgumentException) {
-                    // a GPU driver that rejects the shader still gets the ring version
+                    // a GPU driver that rejects the shader: blur without bending
                     lensFailed = true
                 }
             }
@@ -418,24 +409,13 @@ class GlassLayer(context: Context) : FrameLayout(context) {
                 n.endRecording()
             }
 
-            // A node's effect runs again every time the node is drawn, and at the size it is drawn
-            // on screen. So the blur goes into a small layer first and only that layer is reused.
-            val glass = if (useRings || down > 1f) flatten(n, w, h) else n
+            // at a reduced size the blur goes into a small layer first, so it is not redone big
+            val glass = if (down > 1f) flatten(n, w, h) else n
 
             canvas.save()
             canvas.scale(down, down)
-            canvas.save()
             canvas.translate(-smallMargin.toFloat(), -smallMargin.toFloat())
             canvas.drawRenderNode(glass)
-            canvas.restore()
-            if (useRings) {
-                // fewer, wider rings while the page is scrolling: the eye can't follow them then
-                val scrolling = SystemClock.uptimeMillis() - lastScroll < SCROLL_SETTLE_MS
-                rings.draw(
-                    canvas, glass, smallMargin, smallWidth, smallHeight, smallRadius,
-                    smallBand, smallShift, if (scrolling) SCROLL_STEPS else STILL_STEPS
-                )
-            }
             canvas.restore()
         }
         if (live && filmColor != Color.TRANSPARENT) canvas.drawColor(filmColor)
@@ -448,38 +428,35 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         if (live) scheduleNextDraw()
     }
 
-    private fun engine(shift: Float): String {
-        if (shift <= 0f || glBroken || Build.VERSION.SDK_INT != Build.VERSION_CODES.S &&
-            Build.VERSION.SDK_INT != Build.VERSION_CODES.S_V2
-        ) return ENGINE_RINGS
-        val wanted = PreferenceUtil.glassEngine
-        if (wanted == ENGINE_RINGS) return wanted
-        // a crash while OpenGL was starting leaves the guard set: stay on rings from then on
+    /** dialogs and menus live in another window, which cannot be drawn into a GL surface */
+    private fun usesGl(): Boolean {
+        val android12 = Build.VERSION.SDK_INT == Build.VERSION_CODES.S ||
+            Build.VERSION.SDK_INT == Build.VERSION_CODES.S_V2
+        if (!android12 || screenCoords || glBroken || glCrashed) return false
+        // a crash while OpenGL was starting leaves the guard set: do without it this run
         if (!glStartedThisRun && PreferenceUtil.glassGlStarting) {
-            PreferenceUtil.glassEngine = ENGINE_RINGS
             PreferenceUtil.glassGlStarting = false
-            return ENGINE_RINGS
+            glCrashed = true
+            return false
         }
-        return wanted
+        return true
     }
 
     /** not 0: a TextureView at alpha 0 is never drawn, so it would never get its surface */
     private fun hideGl() {
-        gl?.let {
-            it.animate().cancel()
-            it.alpha = HIDDEN
-        }
-        glWasStill = false
+        gl?.alpha = HIDDEN
     }
 
-    /** Returns false when the rings have to be drawn for this frame. */
+    /** Returns false when the plain blur has to be drawn for this frame. */
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
     private fun drawWithGl(
-        root: ViewGroup, engine: String, margin: Int, down: Float, w: Int, h: Int,
+        root: ViewGroup, margin: Int, down: Float, w: Int, h: Int,
         left: Float, top: Float, shift: Float, band: Float,
     ): Boolean {
-        // a playing video cannot be drawn into a second surface
-        if (hasVideo(root)) {
+        // nothing to show for a pill that is off screen
+        if (!getGlobalVisibleRect(region)) return false
+        // a video, or another glass under this one, cannot be drawn into a second surface
+        if (coversTexture(root, region)) {
             hideGl()
             return false
         }
@@ -500,121 +477,65 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         }
         if (!view.ready) return false
 
-        val still = SystemClock.uptimeMillis() - lastChange > STILL_AFTER_MS
-        val scrolled = scrollPosition(root)
-        if (engine == ENGINE_HYBRID && !still) {
-            hideGl()
-            return false
+        val n = node ?: return false
+        n.setPosition(0, 0, w, h)
+        n.setRenderEffect(currentEffect(blurSigmaPx / down))
+        val marginPx = ceil(margin / down).toInt()
+        val recording = n.beginRecording(w, h)
+        try {
+            if (baseColor != Color.TRANSPARENT) recording.drawColor(baseColor)
+            recording.translate(marginPx.toFloat(), marginPx.toFloat())
+            recording.scale(1f / down, 1f / down)
+            recording.translate(-left - root.scrollX, -top - root.scrollY)
+            root.draw(recording)
+        } finally {
+            n.endRecording()
         }
+        glFrame.inputWidth = w
+        glFrame.inputHeight = h
+        glFrame.down = down
+        glFrame.marginX = marginPx * down
+        glFrame.marginY = marginPx * down
+        glFrame.radius = GlassRefraction.cornerOf(this)
+        glFrame.band = band
+        glFrame.shift = shift
+        // the GL picture covers the canvas, so the veils drawn there have to go into it
+        val darkness = PreferenceUtil.glassDarkness.coerceIn(0, 100)
+        val bright = ColorUtils.compositeColors(
+            Color.argb((lightness * LIGHT_VEIL_ALPHA).toInt(), 0, 0, 0), filmColor
+        )
+        glFrame.film = ColorUtils.compositeColors(
+            Color.argb((darkness / 100f * VEIL_MAX_ALPHA).toInt(), 0x1C, 0x1C, 0x1E), bright
+        )
+        val wrapper = glNode ?: RenderNode("metro-glass-gl").also { glNode = it }
+        wrapper.setPosition(0, 0, w, h)
+        val canvas = wrapper.beginRecording(w, h)
+        try {
+            canvas.drawRenderNode(n)
+        } finally {
+            wrapper.endRecording()
+        }
+        if (!view.capture(wrapper, glFrame)) return false
 
-        // extra height, so there is something to shift into
-        val extra = if (engine == ENGINE_HYBRID || engine == ENGINE_PLAIN) 0
-        else ceil(EXTRA_DP * resources.displayMetrics.density / down).toInt()
-        val capture = when (engine) {
-            ENGINE_HYBRID -> !glWasStill || glCount % 4 == 0
-            ENGINE_REDUCED -> still || glCount % 3 == 0 ||
-                Math.abs(scrolled - glCapturedScroll) > extra * down * 0.7f
-            else -> true
-        }
-        glCount++
-        // where the page will be when this picture is on screen
-        val ahead = if (engine == ENGINE_HYBRID || engine == ENGINE_PLAIN || still) 0
-        else scrollStep * LEAD_FRAMES
-
-        if (capture) {
-            val marginX = ceil(margin / down).toInt()
-            val marginY = marginX + extra
-            val inputHeight = h + 2 * extra
-            val n = node ?: return false
-            n.setPosition(0, 0, w, inputHeight)
-            n.setRenderEffect(currentEffect(blurSigmaPx / down))
-            val recording = n.beginRecording(w, inputHeight)
-            try {
-                if (baseColor != Color.TRANSPARENT) recording.drawColor(baseColor)
-                recording.translate(marginX.toFloat(), marginY.toFloat())
-                recording.scale(1f / down, 1f / down)
-                recording.translate(-left - root.scrollX, -top - root.scrollY)
-                root.draw(recording)
-            } finally {
-                n.endRecording()
-            }
-            glFrame.inputWidth = w
-            glFrame.inputHeight = inputHeight
-            glFrame.down = down
-            glFrame.marginX = marginX * down
-            glFrame.marginY = marginY * down
-            glFrame.radius = GlassRefraction.cornerOf(this)
-            glFrame.band = band
-            glFrame.shift = shift
-            glFrame.offset = ahead.toFloat()
-            // the GL picture covers the canvas, so the veils drawn there have to go into it
-            val darkness = PreferenceUtil.glassDarkness.coerceIn(0, 100)
-            glFrame.film = ColorUtils.compositeColors(
-                Color.argb((darkness / 100f * VEIL_MAX_ALPHA).toInt(), 0x1C, 0x1C, 0x1E), filmColor
-            )
-            val wrapper = glNode ?: RenderNode("metro-glass-gl").also { glNode = it }
-            wrapper.setPosition(0, 0, w, inputHeight)
-            val canvas = wrapper.beginRecording(w, inputHeight)
-            try {
-                canvas.drawRenderNode(n)
-            } finally {
-                wrapper.endRecording()
-            }
-            if (!view.capture(wrapper, glFrame)) return false
-            glCapturedScroll = scrolled
-        } else {
-            view.redraw((scrolled - glCapturedScroll + ahead).toFloat())
-        }
-
-        if (glCount == 4) postDelayed({ PreferenceUtil.glassGlStarting = false }, 3000)
-        if (engine == ENGINE_HYBRID) {
-            // fades in over the rings, which stay drawn underneath
-            if (!glWasStill) {
-                view.animate().alpha(1f).setStartDelay(48).setDuration(120).start()
-                glWasStill = true
-            }
-            return false
-        }
-        // the first frames stay covered by the rings until OpenGL has shown something
+        if (++glCount == 4) postDelayed({ PreferenceUtil.glassGlStarting = false }, 3000)
+        // the first frames stay covered by the plain blur until OpenGL has shown something
         if (glCount <= 3) return false
         view.alpha = 1f
         return true
     }
 
-    private fun hasVideo(view: View): Boolean {
-        if (view.visibility != VISIBLE) return false
-        if (view is TextureView) return true
+    /** is there a TextureView (a video, or another glass' GL picture) inside [area]? */
+    private fun coversTexture(view: View, area: Rect): Boolean {
+        if (view.visibility != VISIBLE || view.alpha == 0f) return false
+        if (view is TextureView) {
+            return view.getGlobalVisibleRect(other) && Rect.intersects(area, other)
+        }
         if (view is ViewGroup) {
-            for (i in 0 until view.childCount) if (hasVideo(view.getChildAt(i))) return true
+            for (i in 0 until view.childCount) {
+                if (coversTexture(view.getChildAt(i), area)) return true
+            }
         }
         return false
-    }
-
-    /** the scroll position of the page's list, and how far it moved since the last frame */
-    private fun scrollPosition(root: ViewGroup): Int {
-        var list = scroller
-        if (list == null || !list.isShown || !list.isAttachedToWindow) {
-            list = findScroller(root)
-            scroller = list
-            scrollAt = (list as? ScrollingView)?.computeVerticalScrollOffset() ?: 0
-        }
-        val at = (list as? ScrollingView)?.computeVerticalScrollOffset() ?: 0
-        val step = at - scrollAt
-        // a jump is not a scroll, so it is not predicted
-        scrollStep = if (Math.abs(step) < height) step else 0
-        scrollAt = at
-        return at
-    }
-
-    private fun findScroller(view: View): View? {
-        if (!view.isShown) return null
-        if (view is ScrollingView && view.canScrollVertically(1) ||
-            view is ScrollingView && view.canScrollVertically(-1)
-        ) return view
-        if (view is ViewGroup) {
-            for (i in view.childCount - 1 downTo 0) findScroller(view.getChildAt(i))?.let { return it }
-        }
-        return null
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
@@ -696,23 +617,10 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         private const val ACTIVE_MS = 400L
         private const val IDLE_REFRESH_MS = 300L
 
-        private const val STILL_STEPS = 20
-        private const val SCROLL_STEPS = 14
-        /** the page counts as scrolling until this long after its last scroll */
-        private const val SCROLL_SETTLE_MS = 120L
-
-        const val ENGINE_RINGS = "rings"
-        /** every frame captured and shown as it is, to judge the real delay */
-        const val ENGINE_PLAIN = "gl_plain"
-        const val ENGINE_HYBRID = "gl_hybrid"
-        const val ENGINE_COMPENSATED = "gl_compensated"
-        const val ENGINE_REDUCED = "gl_reduced"
 
         private var glStartedThisRun = false
+        private var glCrashed = false
         private const val HIDDEN = 0.004f
-        private const val STILL_AFTER_MS = 150L
-        private const val LEAD_FRAMES = 2
-        private const val EXTRA_DP = 40f
 
         /** strength (0..255) of the dark veil over a bright page */
         private const val LIGHT_VEIL_ALPHA = 16

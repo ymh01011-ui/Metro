@@ -817,7 +817,6 @@ object PreferenceUtil {
     const val GLASS_COMPACT = "glass_compact"
     const val GLASS_DARKNESS = "glass_darkness"
     const val GLASS_REFRACTION = "glass_refraction"
-    const val GLASS_ENGINE = "glass_engine"
     private const val GLASS_GL_STARTING = "glass_gl_starting"
 
     var glassEnabled: Boolean
@@ -847,11 +846,6 @@ object PreferenceUtil {
     // 0..100: how much the rim of the mini player bends the page behind it, 0 = off
     val glassRefraction: Int
         get() = sharedPreferences.getInt(GLASS_REFRACTION, 50)
-
-    // how the rim is bent on Android 12: "rings" or one of the OpenGL experiments
-    var glassEngine: String
-        get() = sharedPreferences.getStringOrDefault(GLASS_ENGINE, "rings")
-        set(value) = sharedPreferences.edit { putString(GLASS_ENGINE, value) }
 
     // set while OpenGL starts; still set on the next run means it crashed the app.
     // commit: it has to reach the disk before a native crash can happen

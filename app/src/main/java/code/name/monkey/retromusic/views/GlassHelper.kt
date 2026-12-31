@@ -106,7 +106,6 @@ object GlassHelper {
         layerHeight: Int = ViewGroup.LayoutParams.MATCH_PARENT,
         verticalMarginDp: Int = 6,
         withIcon: Boolean = false,
-        refracts: Boolean = false,
         onClick: (() -> Unit)? = null,
     ): GlassLayer? {
         var layer = layerOf(host)
@@ -145,7 +144,6 @@ object GlassHelper {
         }
         layer.setOnClickListener(if (onClick != null) View.OnClickListener { onClick() } else null)
         layer.isClickable = false
-        layer.refracts = refracts
         style(layer)
         return layer
     }
