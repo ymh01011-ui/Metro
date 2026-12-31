@@ -161,6 +161,8 @@ class GlassLayer(context: Context) : FrameLayout(context) {
     private var lastSample = 0L
 
     private var node: RenderNode? = null
+    /** the blurred result kept as one texture, for glass that draws it many times */
+    private var flatNode: RenderNode? = null
     private var effect: RenderEffect? = null
     private var effectSigma = -1f
     private var effectSaturation = -1f
@@ -315,13 +317,17 @@ class GlassLayer(context: Context) : FrameLayout(context) {
                 n.endRecording()
             }
 
+            // A node's effect runs again every time the node is drawn. The rings draw it dozens
+            // of times, so there the blur goes into a layer first and only that layer is reused.
+            val glass = if (useRings) flatten(n, w, h) else n
+
             canvas.save()
             canvas.translate(-margin.toFloat(), -margin.toFloat())
-            canvas.drawRenderNode(n)
+            canvas.drawRenderNode(glass)
             canvas.restore()
             if (useRings) {
                 rings.draw(
-                    canvas, n, margin, width, height, GlassRefraction.cornerOf(this),
+                    canvas, glass, margin, width, height, GlassRefraction.cornerOf(this),
                     band, shift, room
                 )
             }
@@ -335,6 +341,22 @@ class GlassLayer(context: Context) : FrameLayout(context) {
 
         // the page behind keeps moving: draw again on the next frame
         if (live) postInvalidateOnAnimation()
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private fun flatten(source: RenderNode, w: Int, h: Int): RenderNode {
+        val flat = flatNode ?: RenderNode("metro-glass-flat").also {
+            it.setUseCompositingLayer(true, null)
+            flatNode = it
+        }
+        flat.setPosition(0, 0, w, h)
+        val recording = flat.beginRecording(w, h)
+        try {
+            recording.drawRenderNode(source)
+        } finally {
+            flat.endRecording()
+        }
+        return flat
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
