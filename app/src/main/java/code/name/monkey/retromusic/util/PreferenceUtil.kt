@@ -816,6 +816,7 @@ object PreferenceUtil {
     const val GLASS_TINT = "glass_tint"
     const val GLASS_COMPACT = "glass_compact"
     const val GLASS_DARKNESS = "glass_darkness"
+    const val GLASS_REFRACTION = "glass_refraction"
 
     var glassEnabled: Boolean
         get() = sharedPreferences.getBoolean(GLASS_ENABLED, false)
@@ -840,6 +841,10 @@ object PreferenceUtil {
     // 0..100: how dark all the glass is. 0 = as before (follows the page behind)
     val glassDarkness: Int
         get() = sharedPreferences.getInt(GLASS_DARKNESS, 0)
+
+    // 0..100: how much the rim of the mini player bends the page behind it, 0 = off
+    val glassRefraction: Int
+        get() = sharedPreferences.getInt(GLASS_REFRACTION, 50)
 
     // shrink the bar into a round home button while scrolling down
     val glassCompact: Boolean

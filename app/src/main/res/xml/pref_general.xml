@@ -144,6 +144,16 @@
         <androidx.preference.SeekBarPreference
             android:defaultValue="50"
             android:dependency="glass_enabled"
+            android:key="glass_refraction"
+            android:max="100"
+            android:summary="@string/metro_glass_refraction_summary"
+            android:title="@string/metro_glass_refraction"
+            app:min="0"
+            app:showSeekBarValue="true" />
+
+        <androidx.preference.SeekBarPreference
+            android:defaultValue="50"
+            android:dependency="glass_enabled"
             android:key="glass_film"
             android:max="100"
             android:title="@string/metro_glass_film"

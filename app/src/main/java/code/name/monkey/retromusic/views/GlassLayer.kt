@@ -6,8 +6,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Path
 import android.graphics.RenderEffect
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
@@ -75,6 +77,15 @@ class GlassLayer(context: Context) : FrameLayout(context) {
      * before reading the brightness behind it, so neither costs a frame during the animation.
      */
     var cheapFade = false
+
+    /** true = the rim of this pill bends the page behind it (strength: the Refraction setting) */
+    var refracts = false
+
+    private var lens: Any? = null
+    private var lensFailed = false
+    private val outerRing = Path()
+    private val innerRing = Path()
+    private val ringRect = RectF()
 
     override fun hasOverlappingRendering(): Boolean = !cheapFade
 
@@ -234,13 +245,36 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             width > 0 && height > 0
         ) {
             // extra border so the blur has real neighbours at the pill's edges
-            val margin = if (contained) 0 else ceil(blurSigmaPx * 3f).toInt()
+            val density = resources.displayMetrics.density
+            val strength =
+                if (refracts) PreferenceUtil.glassRefraction.coerceIn(0, 100) / 100f else 0f
+            val shift = strength * GlassRefraction.MAX_SHIFT_DP * density
+            val band = minOf(GlassRefraction.BAND_DP * density, minOf(width, height) * 0.4f)
+            // the bent rim reads outside the pill too, so the node has to reach that far
+            val margin =
+                if (contained) 0 else maxOf(ceil(blurSigmaPx * 3f).toInt(), ceil(shift).toInt())
             val w = width + 2 * margin
             val h = height + 2 * margin
 
             val n = node ?: RenderNode("metro-glass").also { node = it }
             n.setPosition(0, 0, w, h)
-            n.setRenderEffect(currentEffect())
+            var rings = shift > 0f
+            var nodeEffect = currentEffect()
+            if (rings && !lensFailed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    val current = lens as? GlassRefraction.Lens
+                        ?: GlassRefraction.Lens().also { lens = it }
+                    nodeEffect = current.effect(
+                        nodeEffect, margin, width, height,
+                        GlassRefraction.cornerOf(this), band, shift
+                    )
+                    rings = false
+                } catch (e: IllegalArgumentException) {
+                    // a GPU driver that rejects the shader still gets the ring version
+                    lensFailed = true
+                }
+            }
+            n.setRenderEffect(nodeEffect)
 
             if (screenCoords) {
                 getLocationOnScreen(here)
@@ -267,6 +301,12 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             canvas.translate(-margin.toFloat(), -margin.toFloat())
             canvas.drawRenderNode(n)
             canvas.restore()
+            if (rings) {
+                GlassRefraction.drawRings(
+                    canvas, n, margin, width, height, GlassRefraction.cornerOf(this),
+                    band, shift, outerRing, innerRing, ringRect
+                )
+            }
         }
         if (live && filmColor != Color.TRANSPARENT) canvas.drawColor(filmColor)
         // over a bright page the glass gets a touch darker so it stays readable; it follows

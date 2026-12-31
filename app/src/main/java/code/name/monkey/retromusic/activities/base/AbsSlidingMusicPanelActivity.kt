@@ -387,7 +387,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
             PreferenceUtil.GLASS_ENABLED, PreferenceUtil.GLASS_MATERIAL,
             PreferenceUtil.GLASS_COLOUR, PreferenceUtil.GLASS_FROST,
             PreferenceUtil.GLASS_FILM, PreferenceUtil.GLASS_TINT, PreferenceUtil.GLASS_COMPACT,
-            PreferenceUtil.GLASS_DARKNESS,
+            PreferenceUtil.GLASS_DARKNESS, PreferenceUtil.GLASS_REFRACTION,
             -> {
                 applyGlass()
             }
@@ -483,6 +483,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
             dip(R.dimen.mini_player_height) - 2 * miniVertical,
             2
         )
+        panelGlass?.refracts = true
         panelGlass?.alpha = if (panelState == STATE_EXPANDED) 0F else 1F
         GlassHelper.setHostBackgroundAlpha(
             binding.slidingPanel,
