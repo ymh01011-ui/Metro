@@ -2,6 +2,7 @@ package code.name.monkey.retromusic.views
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
@@ -11,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import kotlin.math.abs
@@ -243,6 +245,48 @@ object GlassRefraction {
 
         private companion object {
             const val SEGMENTS = 8
+        }
+    }
+
+    /** The dark outline and the light on the top and bottom edges: the depth of the glass. */
+    class Depth {
+        private val rect = RectF()
+        private val dark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.argb(110, 0, 0, 0)
+        }
+        private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val light = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private var shadedHeight = 0f
+
+        fun draw(canvas: Canvas, width: Int, height: Int, radius: Float, density: Float) {
+            if (shadedHeight != height.toFloat()) {
+                shadedHeight = height.toFloat()
+                light.shader = shade(150, 14, 105)
+                glow.shader = shade(34, 0, 22)
+            }
+            ring(canvas, width, height, radius, 2.5f * density, 4f * density, glow)
+            ring(canvas, width, height, radius, 1.2f * density, 1f * density, light)
+            ring(canvas, width, height, radius, 0.35f * density, 0.7f * density, dark)
+        }
+
+        private fun shade(top: Int, side: Int, bottom: Int) = LinearGradient(
+            0f, 0f, 0f, shadedHeight,
+            intArrayOf(white(top), white(side), white(side), white(bottom)),
+            floatArrayOf(0f, 0.3f, 0.72f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        private fun white(alpha: Int) = Color.argb(alpha, 255, 255, 255)
+
+        private fun ring(
+            canvas: Canvas, width: Int, height: Int, radius: Float,
+            inset: Float, stroke: Float, paint: Paint,
+        ) {
+            paint.strokeWidth = stroke
+            rect.set(inset, inset, width - inset, height - inset)
+            val r = (radius - inset).coerceAtLeast(0f)
+            canvas.drawRoundRect(rect, r, r, paint)
         }
     }
 

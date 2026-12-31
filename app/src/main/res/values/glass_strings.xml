@@ -15,6 +15,20 @@
     <string name="metro_glass_darkness">Darkness</string>
     <string name="metro_glass_darkness_summary">How dark all the glass is: bottom bar, mini player, search bar, menus, dialogs and cards. 0 follows the page behind it; from 35 the text turns white</string>
 
+    <string name="metro_glass_engine">Refraction engine (Android 12)</string>
+    <string-array name="metro_glass_engine_titles">
+        <item>Rings</item>
+        <item>OpenGL: only at rest</item>
+        <item>OpenGL: with scroll compensation</item>
+        <item>OpenGL: fewer captures</item>
+    </string-array>
+    <string-array name="metro_glass_engine_values">
+        <item>rings</item>
+        <item>gl_hybrid</item>
+        <item>gl_compensated</item>
+        <item>gl_reduced</item>
+    </string-array>
+
     <string-array name="metro_glass_material_titles">
         <item>Fastest</item>
         <item>Balanced</item>
