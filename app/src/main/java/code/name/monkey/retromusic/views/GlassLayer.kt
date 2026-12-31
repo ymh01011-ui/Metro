@@ -13,6 +13,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.SystemClock
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import androidx.core.graphics.ColorUtils
 import code.name.monkey.retromusic.util.PreferenceUtil
@@ -249,7 +250,17 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         onToneExtra?.invoke(value)
     }
 
+    private var lastScroll = 0L
+    private val scrollListener =
+        ViewTreeObserver.OnScrollChangedListener { lastScroll = SystemClock.uptimeMillis() }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnScrollChangedListener(scrollListener)
+    }
+
     override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnScrollChangedListener(scrollListener)
         toneAnimator?.cancel()
         super.onDetachedFromWindow()
     }
@@ -269,8 +280,17 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             // the bent rim reads outside the pill too, so the node has to reach that far
             val margin =
                 if (contained) 0 else maxOf(ceil(blurSigmaPx * 3f).toInt(), ceil(shift).toInt())
-            val w = width + 2 * margin
-            val h = height + 2 * margin
+            // Blurred glass hides fine detail anyway, so the page is recorded and blurred at a
+            // fraction of its size (1/3 at most) and scaled back up. Light blur stays full size.
+            val down = (blurSigmaPx / SIGMA_PER_STEP).coerceIn(1f, MAX_DOWNSCALE)
+            // everything below that is named "small" is in the pixels of that reduced picture
+            val smallMargin = ceil(margin / down).toInt()
+            val smallWidth = width / down
+            val smallHeight = height / down
+            val smallBand = band / down
+            val smallShift = shift / down
+            val w = ceil(smallWidth).toInt() + 2 * smallMargin
+            val h = ceil(smallHeight).toInt() + 2 * smallMargin
 
             val n = node ?: RenderNode("metro-glass").also { node = it }
             n.setPosition(0, 0, w, h)
@@ -283,17 +303,21 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             }
             val left = (here[0] - there[0]).toFloat()
             val top = (here[1] - there[1]).toFloat()
-            room.set(left, top, root.width - left - width, root.height - top - height)
+            room.set(
+                left / down, top / down,
+                (root.width - left - width) / down, (root.height - top - height) / down
+            )
+            val smallRadius = GlassRefraction.cornerOf(this) / down
 
             var useRings = shift > 0f
-            var nodeEffect = currentEffect()
+            var nodeEffect = currentEffect(blurSigmaPx / down)
             if (useRings && !lensFailed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 try {
                     val current = lens as? GlassRefraction.Lens
                         ?: GlassRefraction.Lens().also { lens = it }
                     nodeEffect = current.effect(
-                        nodeEffect, margin, width, height,
-                        GlassRefraction.cornerOf(this), band, shift, room
+                        nodeEffect, smallMargin, smallWidth, smallHeight,
+                        smallRadius, smallBand, smallShift, room
                     )
                     useRings = false
                 } catch (e: IllegalArgumentException) {
@@ -308,29 +332,33 @@ class GlassLayer(context: Context) : FrameLayout(context) {
                 if (baseColor != Color.TRANSPARENT) recording.drawColor(baseColor)
                 // root.draw() does not apply root's own scroll (the parent does that), so a
                 // scrolling backdrop such as a NestedScrollView needs it added back here
-                recording.translate(
-                    (margin + there[0] - here[0]).toFloat() - root.scrollX,
-                    (margin + there[1] - here[1]).toFloat() - root.scrollY
-                )
+                recording.translate(smallMargin.toFloat(), smallMargin.toFloat())
+                recording.scale(1f / down, 1f / down)
+                recording.translate(-left - root.scrollX, -top - root.scrollY)
                 root.draw(recording)
             } finally {
                 n.endRecording()
             }
 
-            // A node's effect runs again every time the node is drawn. The rings draw it dozens
-            // of times, so there the blur goes into a layer first and only that layer is reused.
-            val glass = if (useRings) flatten(n, w, h) else n
+            // A node's effect runs again every time the node is drawn, and at the size it is drawn
+            // on screen. So the blur goes into a small layer first and only that layer is reused.
+            val glass = if (useRings || down > 1f) flatten(n, w, h) else n
 
             canvas.save()
-            canvas.translate(-margin.toFloat(), -margin.toFloat())
+            canvas.scale(down, down)
+            canvas.save()
+            canvas.translate(-smallMargin.toFloat(), -smallMargin.toFloat())
             canvas.drawRenderNode(glass)
             canvas.restore()
             if (useRings) {
+                // fewer, wider rings while the page is scrolling: the eye can't follow them then
+                val scrolling = SystemClock.uptimeMillis() - lastScroll < SCROLL_SETTLE_MS
                 rings.draw(
-                    canvas, glass, margin, width, height, GlassRefraction.cornerOf(this),
-                    band, shift, room
+                    canvas, glass, smallMargin, smallWidth, smallHeight, smallRadius,
+                    smallBand, smallShift, room, if (scrolling) SCROLL_STEPS else STILL_STEPS
                 )
             }
+            canvas.restore()
         }
         if (live && filmColor != Color.TRANSPARENT) canvas.drawColor(filmColor)
         // over a bright page the glass gets a touch darker so it stays readable; it follows
@@ -360,8 +388,8 @@ class GlassLayer(context: Context) : FrameLayout(context) {
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
-    private fun currentEffect(): RenderEffect {
-        val sigma = blurSigmaPx.coerceAtLeast(0.5f)
+    private fun currentEffect(wanted: Float): RenderEffect {
+        val sigma = wanted.coerceAtLeast(0.5f)
         var current = effect
         val mode = if (contained) Shader.TileMode.MIRROR else Shader.TileMode.CLAMP
         if (current == null || effectSigma != sigma || effectSaturation != saturation || effectMode != mode) {
@@ -414,6 +442,15 @@ class GlassLayer(context: Context) : FrameLayout(context) {
 
         /** from this darkness the text over the glass is white */
         const val WHITE_INK_FROM = 35
+
+        /** every this many px of blur sigma halves, thirds... the size the blur works at */
+        private const val SIGMA_PER_STEP = 2.5f
+        private const val MAX_DOWNSCALE = 3f
+
+        private const val STILL_STEPS = 16
+        private const val SCROLL_STEPS = 7
+        /** the page counts as scrolling until this long after its last scroll */
+        private const val SCROLL_SETTLE_MS = 120L
 
         /** strength (0..255) of the dark veil over a bright page */
         private const val LIGHT_VEIL_ALPHA = 16

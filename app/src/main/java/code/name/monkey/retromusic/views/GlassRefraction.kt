@@ -30,8 +30,6 @@ object GlassRefraction {
     /** how far outside itself the rim reads at strength 100 */
     const val MAX_SHIFT_DP = 34f
 
-    private const val STEPS = 18
-
     private const val AGSL = """
         uniform shader content;
         uniform float2 center;
@@ -80,8 +78,8 @@ object GlassRefraction {
         fun effect(
             blurred: RenderEffect,
             margin: Int,
-            width: Int,
-            height: Int,
+            width: Float,
+            height: Float,
             radius: Float,
             band: Float,
             shift: Float,
@@ -116,20 +114,21 @@ object GlassRefraction {
             canvas: Canvas,
             node: RenderNode,
             margin: Int,
-            width: Int,
-            height: Int,
+            width: Float,
+            height: Float,
             radius: Float,
             band: Float,
             shift: Float,
             room: Room,
+            steps: Int,
         ) {
-            val w = width.toFloat()
-            val h = height.toFloat()
+            val w = width
+            val h = height
             val r = radius
             val reach = minOf(band, r)
             if (reach <= 0f) return
-            val step = reach / STEPS
-            for (i in 0 until STEPS) {
+            val step = reach / steps
+            for (i in 0 until steps) {
                 val a = i * step
                 val b = a + step
                 val mid = a + step / 2f
@@ -141,11 +140,11 @@ object GlassRefraction {
                 val dn = minOf(s, room.bottom)
 
                 // flat edges: the page is read straight outwards
-                if (w - 2 * r >= 1f) {
+                if (w - 2 * r >= 0.5f) {
                     strip(canvas, node, margin, r, a, w - r, b, 0f, up)
                     strip(canvas, node, margin, r, h - b, w - r, h - a, 0f, -dn)
                 }
-                if (h - 2 * r >= 1f) {
+                if (h - 2 * r >= 0.5f) {
                     strip(canvas, node, margin, a, r, b, h - r, l, 0f)
                     strip(canvas, node, margin, w - b, r, w - a, h - r, -rt, 0f)
                 }
@@ -155,7 +154,7 @@ object GlassRefraction {
                 if (mr <= 0f) continue
                 val outer = r - a
                 val inner = (r - b).coerceAtLeast(0f)
-                if (h - 2 * r < 1f) {
+                if (h - 2 * r < 0.5f) {
                     // a pill: each end is one half circle
                     arc(canvas, node, margin, r, h / 2f, outer, inner, 90f, 180f, mr, l, up)
                     arc(canvas, node, margin, w - r, h / 2f, outer, inner, 270f, 180f, mr, rt, up)
