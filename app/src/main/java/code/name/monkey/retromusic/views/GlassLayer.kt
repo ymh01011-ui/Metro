@@ -508,7 +508,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         }
 
         // extra height, so there is something to shift into
-        val extra = if (engine == ENGINE_HYBRID) 0
+        val extra = if (engine == ENGINE_HYBRID || engine == ENGINE_PLAIN) 0
         else ceil(EXTRA_DP * resources.displayMetrics.density / down).toInt()
         val capture = when (engine) {
             ENGINE_HYBRID -> !glWasStill || glCount % 4 == 0
@@ -518,7 +518,8 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         }
         glCount++
         // where the page will be when this picture is on screen
-        val ahead = if (engine == ENGINE_HYBRID || still) 0 else scrollStep * LEAD_FRAMES
+        val ahead = if (engine == ENGINE_HYBRID || engine == ENGINE_PLAIN || still) 0
+        else scrollStep * LEAD_FRAMES
 
         if (capture) {
             val marginX = ceil(margin / down).toInt()
@@ -701,6 +702,8 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         private const val SCROLL_SETTLE_MS = 120L
 
         const val ENGINE_RINGS = "rings"
+        /** every frame captured and shown as it is, to judge the real delay */
+        const val ENGINE_PLAIN = "gl_plain"
         const val ENGINE_HYBRID = "gl_hybrid"
         const val ENGINE_COMPENSATED = "gl_compensated"
         const val ENGINE_REDUCED = "gl_reduced"

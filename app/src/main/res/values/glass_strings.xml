@@ -18,12 +18,14 @@
     <string name="metro_glass_engine">Refraction engine (Android 12)</string>
     <string-array name="metro_glass_engine_titles">
         <item>Rings</item>
+        <item>OpenGL: plain, no extras</item>
         <item>OpenGL: only at rest</item>
         <item>OpenGL: with scroll compensation</item>
         <item>OpenGL: fewer captures</item>
     </string-array>
     <string-array name="metro_glass_engine_values">
         <item>rings</item>
+        <item>gl_plain</item>
         <item>gl_hybrid</item>
         <item>gl_compensated</item>
         <item>gl_reduced</item>
