@@ -482,8 +482,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
             enabled,
             dip(R.dimen.mini_player_height) - 2 * miniVertical,
             2
-        )
-        panelGlass?.refracts = true
+        )?.apply { refracts = true }
         panelGlass?.alpha = if (panelState == STATE_EXPANDED) 0F else 1F
         GlassHelper.setHostBackgroundAlpha(
             binding.slidingPanel,
