@@ -471,7 +471,8 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
             glassBar,
             GlassHelper.dp(this, GlassHelper.NAV_PILL_HEIGHT_DP),
             0,
-            withIcon = true
+            withIcon = true,
+            refracts = true
         ) { onGlassCircleClicked() }
         GlassHelper.syncTabs(nav, glassBar)
         GlassHelper.setNavBackgroundHidden(nav, glassBar)
@@ -481,8 +482,9 @@ abstract class AbsSlidingMusicPanelActivity : AbsMusicServiceActivity(),
             blurRoot,
             enabled,
             dip(R.dimen.mini_player_height) - 2 * miniVertical,
-            2
-        )?.apply { refracts = true }
+            2,
+            refracts = true
+        )
         panelGlass?.alpha = if (panelState == STATE_EXPANDED) 0F else 1F
         GlassHelper.setHostBackgroundAlpha(
             binding.slidingPanel,

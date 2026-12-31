@@ -106,6 +106,7 @@ object GlassHelper {
         layerHeight: Int = ViewGroup.LayoutParams.MATCH_PARENT,
         verticalMarginDp: Int = 6,
         withIcon: Boolean = false,
+        refracts: Boolean = false,
         onClick: (() -> Unit)? = null,
     ): GlassLayer? {
         var layer = layerOf(host)
@@ -144,6 +145,7 @@ object GlassHelper {
         }
         layer.setOnClickListener(if (onClick != null) View.OnClickListener { onClick() } else null)
         layer.isClickable = false
+        layer.refracts = refracts
         style(layer)
         return layer
     }
@@ -351,14 +353,17 @@ object GlassHelper {
             if (tint == 0) Color.TRANSPARENT else ColorUtils.setAlphaComponent(tint, 90)
         )
 
+        val liveBlur = material != "fastest" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        layer.live = liveBlur
+
         // Rim light: a thin translucent outline around the pill
         layer.findViewWithTag<View>(TAG_EDGE)?.let { edge ->
-            edge.visibility = if (material == "quality") View.VISIBLE else View.GONE
+            // a bent pill draws its own rim
+            edge.visibility =
+                if (material == "quality" && !layer.bends) View.VISIBLE else View.GONE
             if (edge.background !is RimDrawable) edge.background = RimDrawable(0.75f * density)
         }
 
-        val liveBlur = material != "fastest" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        layer.live = liveBlur
         if (liveBlur) {
             layer.setBackgroundColor(Color.TRANSPARENT)
             // Frost is in dp of blur (sigma), Colour boosts saturation: 0% = 1.0x, 100% = 2.0x
