@@ -40,6 +40,7 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         var band = 0f
         var shift = 0f
         var film = 0
+        var density = 1f
 
         fun copy(from: Frame) {
             inputWidth = from.inputWidth
@@ -51,6 +52,7 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
             band = from.band
             shift = from.shift
             film = from.film
+            density = from.density
         }
     }
 
@@ -239,6 +241,7 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         GLES20.glUniform1f(at("radius"), frame.radius)
         GLES20.glUniform1f(at("band"), frame.band.coerceAtLeast(1f))
         GLES20.glUniform1f(at("shift"), frame.shift)
+        GLES20.glUniform1f(at("density"), frame.density)
         GLES20.glUniform4f(
             at("film"),
             (frame.film shr 16 and 0xff) / 255f,
@@ -291,6 +294,8 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
             void main() { gl_Position = vec4(position, 0.0, 1.0); }
         """
 
+        // Refraction and the place of the highlights follow Liquid Glass Studio (MIT, Charles
+        // Yin), the body of the edge follows Liquid-Glass-Android (MIT, pandadog).
         const val FRAGMENT = """
             #extension GL_OES_EGL_image_external : require
             precision highp float;
@@ -302,6 +307,7 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
             uniform float radius;
             uniform float band;
             uniform float shift;
+            uniform float density;
             uniform vec4 film;
 
             vec4 read(vec2 p) {
@@ -316,23 +322,37 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
                 vec2 q = abs(local) - halfSize + vec2(radius);
                 vec2 corner = max(q, vec2(0.0));
                 float inside = radius - length(corner) - min(max(q.x, q.y), 0.0);
-                vec4 colour;
-                if (inside >= band) {
-                    colour = read(p);
-                } else {
-                    vec2 normal = q.x > 0.0 && q.y > 0.0 ? normalize(corner)
-                        : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
-                    vec2 direction = normalize(normal * sign(local) + normalize(local + 0.001));
-                    float x = 1.0 - max(inside, 0.0) / band;
-                    vec2 bend = -direction * (shift * (1.0 - sqrt(max(1.0 - x * x, 0.0))));
-                    // the colours split a little towards the corners, as in the reference
-                    vec2 split = bend * 0.18 * (local.x * local.y) / (halfSize.x * halfSize.y);
-                    vec4 middle = read(p + bend);
-                    colour = vec4(
-                        read(p + bend + split).r, middle.g, read(p + bend - split).b, middle.a
-                    );
-                }
-                gl_FragColor = vec4(mix(colour.rgb, film.rgb, film.a), 1.0);
+                vec2 normal = (q.x > 0.0 && q.y > 0.0 ? normalize(corner)
+                    : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0))) * sign(local + 0.001);
+                float small = min(size.x, size.y);
+
+                // Snell's law through a rounded edge, refraction index 1.4
+                float thickness = max(min(band * 0.83, small * 0.45), 1.0);
+                float x = clamp(1.0 - inside / thickness, 0.0, 1.0);
+                float entry = asin(x * x);
+                float bend = tan(entry - asin(sin(entry) / 1.4));
+                vec2 offset = -normal * (bend * min(shift * 2.0, small * 0.75));
+                vec3 colour = vec3(
+                    read(p + offset * (1.0 - 0.12 * bend)).r,
+                    read(p + offset).g,
+                    read(p + offset * (1.0 + 0.12 * bend)).b
+                );
+                colour = mix(colour, film.rgb, film.a);
+
+                // the light: strongest on the top edge, then the bottom one
+                float d = max(inside, 0.0) / density;
+                float lit = normal.y * normal.y * (normal.y < 0.0 ? 1.0 : 0.8);
+                float shade = pow(clamp(1.0 - d / 14.0, 0.0, 1.0), 1.5);
+                colour *= 1.0 - shade *
+                    (0.10 + 0.16 * max(normal.y, 0.0) + 0.08 * abs(normal.x));
+                float fresnel = pow(clamp(1.2 - d * 0.185, 0.0, 1.0), 5.0);
+                colour = mix(colour, vec3(1.0), fresnel * (0.04 + 0.1 * lit));
+                float hair = clamp(1.0 - abs(d - 1.0) / 1.6, 0.0, 1.0);
+                float glow = clamp((d - 1.0) / 2.0, 0.0, 1.0) *
+                    pow(clamp(1.0 - (d - 3.0) / 7.0, 0.0, 1.0), 1.5);
+                colour += hair * (0.10 + 0.75 * lit) + glow * 0.16 * lit;
+                colour *= 1.0 - (1.0 - smoothstep(0.4, 1.4, d)) * 0.45 * (1.0 - lit) * abs(normal.x);
+                gl_FragColor = vec4(colour, 1.0);
             }
         """
     }

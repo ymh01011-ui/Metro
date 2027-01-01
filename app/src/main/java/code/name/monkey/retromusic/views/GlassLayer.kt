@@ -84,14 +84,15 @@ class GlassLayer(context: Context) : FrameLayout(context) {
 
     private var lens: Any? = null
     private var lensFailed = false
-    private val rim = GlassRefraction.Rim()
-    private val depth = GlassRefraction.Depth()
+    private val edges = GlassRefraction.Edges()
 
     // Android 12 bends with OpenGL, see GlassGlView
     private var gl: GlassGlView? = null
     private var glNode: RenderNode? = null
     private val glFrame = GlassGlView.Frame()
     private var glBroken = false
+    /** the GL picture is on screen, edges included */
+    private var glShowing = false
     private var glCount = 0
     private val region = Rect()
     private val other = Rect()
@@ -104,89 +105,12 @@ class GlassLayer(context: Context) : FrameLayout(context) {
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         // above the tint, so the light stays crisp
-        if (bends && width > 0 && height > 0) {
-            depth.draw(
-                canvas, width, height, GlassRefraction.cornerOf(this),
-                resources.displayMetrics.density
-            )
-            rim.draw(
+        if (bends && !glShowing && width > 0 && height > 0) {
+            edges.draw(
                 canvas, width, height, GlassRefraction.cornerOf(this),
                 resources.displayMetrics.density
             )
         }
-    }
-
-    override fun hasOverlappingRendering(): Boolean = !cheapFade
-
-    /**
-     * null = tone follows the app theme (light mode -> dark ink, dark mode -> light ink).
-     * a colour = the page behind this pill is painted with it (artist / album pages), so the tone
-     * is decided from that colour directly, up front. Nothing is measured from the screen.
-     */
-    var pageColor: Int? = null
-        set(value) {
-            if (field == value) return
-            field = value
-            syncTone(force = true)
-            invalidate()
-        }
-
-    /**
-     * true = when [pageColor] is not set, this layer takes the colour of the page that is
-     * currently open (see [setPage]) if that page is painted from an image (artist / album).
-     * Used by the shared pieces that sit over every page: bottom bar, mini player, popup menus.
-     */
-    var followsPage = false
-        set(value) {
-            if (field == value) return
-            field = value
-            syncTone(force = true)
-            invalidate()
-        }
-
-    private var seenPageVersion = -1
-
-    /** true once the tone (light or dark ink) has been decided at least once */
-    var sampled = false
-        private set
-
-    /** true when the pill sits over a bright page: its content should then be dark */
-    var onLight = false
-        private set
-
-    /**
-     * 0 = over a dark page (light ink), 1 = over a bright page (dark ink). It glides between the
-     * two instead of jumping, so the content never flashes from one colour to the other.
-     */
-    var lightness = 0f
-        private set
-
-    /** the ink to use over this glass right now, or null until the first measurement */
-    val inkColor: Int?
-        get() = if (!sampled) null else ColorUtils.blendARGB(Color.WHITE, DARK_INK, lightness)
-
-    /** called on every step of the glide (used by GlassHelper) */
-    var onToneChanged: ((Float) -> Unit)? = null
-
-    /** called on every step of the glide (used by the activity for the mini player) */
-    var onToneExtra: ((Float) -> Unit)? = null
-
-    private var toneAnimator: ValueAnimator? = null
-
-    private var lastSample = 0L
-
-    private var node: RenderNode? = null
-    /** the blurred result kept as one texture, for glass that draws it many times */
-    private var flatNode: RenderNode? = null
-    private var effect: RenderEffect? = null
-    private var effectSigma = -1f
-    private var effectSaturation = -1f
-    private var effectMode: Shader.TileMode? = null
-    private val here = IntArray(2)
-    private val there = IntArray(2)
-
-    init {
-        setWillNotDraw(false)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -328,6 +252,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             post { removeView(it) }
         }
         gl = null
+        glShowing = false
         glCount = 0
         super.onDetachedFromWindow()
     }
@@ -445,6 +370,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
     /** not 0: a TextureView at alpha 0 is never drawn, so it would never get its surface */
     private fun hideGl() {
         gl?.alpha = HIDDEN
+        glShowing = false
     }
 
     /** Returns false when the plain blur has to be drawn for this frame. */
@@ -499,6 +425,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         glFrame.radius = GlassRefraction.cornerOf(this)
         glFrame.band = band
         glFrame.shift = shift
+        glFrame.density = resources.displayMetrics.density
         // the GL picture covers the canvas, so the veils drawn there have to go into it
         val darkness = PreferenceUtil.glassDarkness.coerceIn(0, 100)
         val bright = ColorUtils.compositeColors(
@@ -521,6 +448,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         // the first frames stay covered by the plain blur until OpenGL has shown something
         if (glCount <= 3) return false
         view.alpha = 1f
+        glShowing = true
         return true
     }
 
