@@ -23,6 +23,20 @@ import com.google.android.material.color.MaterialColors
 import kotlin.math.ceil
 
 /**
+ * Fixed values for glass that ignores the user's glass settings: no refraction, no tint, and
+ * these instead of the sliders.
+ */
+class GlassPreset(val colour: Int, val frost: Int, val film: Int, val darkness: Int) {
+    companion object {
+        /** popup menus, dialogs and sheets */
+        val POPUP = GlassPreset(colour = 50, frost = 25, film = 50, darkness = 15)
+
+        /** the round buttons and the text card of the artist and album pages */
+        val PAGE = GlassPreset(colour = 50, frost = 0, film = 50, darkness = 10)
+    }
+}
+
+/**
  * A pill of real-time glass.
  *
  * Instead of copying the page into a bitmap (what made the old blur lag behind and show parts of
@@ -81,6 +95,16 @@ class GlassLayer(context: Context) : FrameLayout(context) {
 
     /** true = the rim of this glass bends the page behind it (strength: the Refraction setting) */
     var refracts = true
+
+    /** not null = fixed values instead of the user's settings, and never any refraction */
+    var preset: GlassPreset? = null
+        set(value) {
+            field = value
+            if (value != null) refracts = false
+        }
+
+    private val darknessLevel: Int
+        get() = preset?.darkness ?: PreferenceUtil.glassDarkness
 
     private var lens: Any? = null
     private var lensFailed = false
@@ -198,7 +222,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
 
     /** The "Darkness" setting: a charcoal veil over the glass, for every glass surface. */
     private fun drawDarkness(canvas: Canvas) {
-        val darkness = PreferenceUtil.glassDarkness.coerceIn(0, 100)
+        val darkness = darknessLevel.coerceIn(0, 100)
         if (darkness > 0) {
             canvas.drawColor(Color.argb((darkness / 100f * VEIL_MAX_ALPHA).toInt(), 0x1C, 0x1C, 0x1E))
         }
@@ -215,7 +239,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         lastSample = now
         seenPageVersion = pageVersion
         val page = pageColor ?: if (followsPage) currentPageColor else null
-        val light = if (PreferenceUtil.glassDarkness >= WHITE_INK_FROM) {
+        val light = if (darknessLevel >= WHITE_INK_FROM) {
             // dark glass: the text is white whatever the page is
             false
         } else if (page != null) {
@@ -516,7 +540,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         glFrame.shift = shift
         glFrame.density = resources.displayMetrics.density
         // the GL picture covers the canvas, so the veils drawn there have to go into it
-        val darkness = PreferenceUtil.glassDarkness.coerceIn(0, 100)
+        val darkness = darknessLevel.coerceIn(0, 100)
         val bright = ColorUtils.compositeColors(
             Color.argb((lightness * LIGHT_VEIL_ALPHA).toInt(), 0, 0, 0), filmColor
         )

@@ -2,6 +2,7 @@ package code.name.monkey.retromusic.fragments.artists
 
 import code.name.monkey.retromusic.views.GlassHelper
 import code.name.monkey.retromusic.views.GlassLayer
+import code.name.monkey.retromusic.views.GlassPreset
 import code.name.monkey.retromusic.views.GlassPopupMenu
 import android.widget.FrameLayout
 import android.animation.ValueAnimator
@@ -1316,14 +1317,19 @@ abstract class AbsArtistDetailsFragment : AbsMainActivityFragment(R.layout.fragm
         for (button in circles) {
             val host = button.parent as? FrameLayout ?: continue
             // syncFill بيرفع الـ elevation للزرار فوق الزجاج
-            GlassHelper.syncFill(host, backdrop, true, raiseContent = false)?.apply {
+            GlassHelper.syncFill(
+                host, backdrop, true, raiseContent = false, preset = GlassPreset.PAGE
+            )?.apply {
                 baseColor = backgroundColor
                 pageColor = backgroundColor // الزجاج بيحدد لون الخط من لون الصفحة نفسه
             }
         }
         val bioHost = binding.fragmentArtistContent.biographyCardGlass.parent as? FrameLayout
         if (bioHost != null) {
-            GlassHelper.syncRounded(bioHost, backdrop, true, BIOGRAPHY_GLASS_CORNER_DP, raiseContent = false)
+            GlassHelper.syncRounded(
+                bioHost, backdrop, true, BIOGRAPHY_GLASS_CORNER_DP, raiseContent = false,
+                preset = GlassPreset.PAGE
+            )
                 ?.apply {
                     baseColor = backgroundColor
                     pageColor = backgroundColor

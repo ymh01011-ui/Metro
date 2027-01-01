@@ -159,6 +159,7 @@ object GlassHelper {
         backdrop: ViewGroup,
         enabled: Boolean,
         raiseContent: Boolean = true,
+        preset: GlassPreset? = null,
     ): GlassLayer? {
         var layer = layerOf(host)
         if (!enabled) {
@@ -201,6 +202,7 @@ object GlassHelper {
             }
         }
         layer.isClickable = false
+        layer.preset = preset
         style(layer)
         return layer
     }
@@ -215,8 +217,9 @@ object GlassHelper {
         enabled: Boolean,
         cornerDp: Int,
         raiseContent: Boolean = true,
+        preset: GlassPreset? = null,
     ): GlassLayer? {
-        val layer = syncFill(host, backdrop, enabled, raiseContent) ?: return null
+        val layer = syncFill(host, backdrop, enabled, raiseContent, preset) ?: return null
         val context = host.context
         val corner = dp(context, cornerDp).toFloat()
         layer.outlineProvider = object : ViewOutlineProvider() {
@@ -247,6 +250,7 @@ object GlassHelper {
         val layer = GlassLayer(context)
         layer.tag = TAG_LAYER
         layer.screenCoords = true
+        layer.preset = GlassPreset.POPUP
         layer.followsPage = true
         layer.outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
@@ -334,13 +338,14 @@ object GlassHelper {
     private fun style(layer: GlassLayer) {
         val context = layer.context
         val density = context.resources.displayMetrics.density
-        val material = PreferenceUtil.glassMaterial
+        val preset = layer.preset
+        val material = if (preset != null) "quality" else PreferenceUtil.glassMaterial
         val surface = MaterialColors.getColor(
             context, com.google.android.material.R.attr.colorSurface, Color.BLACK
         )
         val dark = ColorUtils.calculateLuminance(surface) < 0.5
-        val film = PreferenceUtil.glassFilm.coerceIn(0, 100)
-        val tint = tintColor(context)
+        val film = preset?.film ?: PreferenceUtil.glassFilm.coerceIn(0, 100)
+        val tint = if (preset != null) 0 else tintColor(context)
 
         // Dark mode: a light veil (Square's glass is brighter than the page, not darker).
         // Light mode: the surface colour.
@@ -365,8 +370,8 @@ object GlassHelper {
         if (liveBlur) {
             layer.setBackgroundColor(Color.TRANSPARENT)
             // Frost is in dp of blur (sigma), Colour boosts saturation: 0% = 1.0x, 100% = 2.0x
-            layer.blurSigmaPx = (PreferenceUtil.glassFrost * density * 0.6f).coerceAtLeast(0.5f)
-            layer.saturation = 1f + PreferenceUtil.glassColour.coerceIn(0, 100) / 100f
+            layer.blurSigmaPx = ((preset?.frost ?: PreferenceUtil.glassFrost) * density * 0.6f).coerceAtLeast(0.5f)
+            layer.saturation = 1f + (preset?.colour ?: PreferenceUtil.glassColour).coerceIn(0, 100) / 100f
             // solid glass is tinted towards the theme (as in the reference), not veiled white:
             // Film 50 is a 40% tint
             val colour = if (layer.bends) Color.parseColor(if (dark) "#121212" else "#FAFAFA")

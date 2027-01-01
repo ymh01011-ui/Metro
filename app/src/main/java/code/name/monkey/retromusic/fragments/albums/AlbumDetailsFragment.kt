@@ -9,6 +9,7 @@ import code.name.monkey.retromusic.util.AudioTags
 import org.jaudiotagger.tag.FieldKey
 import code.name.monkey.retromusic.views.GlassHelper
 import code.name.monkey.retromusic.views.GlassLayer
+import code.name.monkey.retromusic.views.GlassPreset
 import code.name.monkey.retromusic.views.GlassPopupMenu
 import android.widget.FrameLayout
 import android.app.ActivityOptions
@@ -1880,7 +1881,9 @@ class AlbumDetailsFragment : AbsMainActivityFragment(R.layout.fragment_album_det
         )
         for (button in buttons) {
             val host = button.parent as? FrameLayout ?: continue
-            val layer = GlassHelper.syncFill(host, backdrop, true, raiseContent = false) ?: continue
+            val layer = GlassHelper.syncFill(
+                host, backdrop, true, raiseContent = false, preset = GlassPreset.PAGE
+            ) ?: continue
             // syncFill بيستخدم لون الثيم كخلفية؛ هنا الصفحة لونها ديناميكي (لون الغلاف)
             layer.baseColor = backgroundColor
             layer.pageColor = backgroundColor // الزجاج بيحدد لون الخط من لون الصفحة نفسه
@@ -1889,7 +1892,10 @@ class AlbumDetailsFragment : AbsMainActivityFragment(R.layout.fragment_album_det
         // كارت About: زجاج حقيقي بحواف دائرية أكتر (كانت 12dp)
         val aboutHost = binding.fragmentAlbumContent.aboutCardGlass.parent as? FrameLayout
         if (aboutHost != null) {
-            GlassHelper.syncRounded(aboutHost, backdrop, true, ABOUT_CARD_CORNER_DP, raiseContent = false)
+            GlassHelper.syncRounded(
+                aboutHost, backdrop, true, ABOUT_CARD_CORNER_DP, raiseContent = false,
+                preset = GlassPreset.PAGE
+            )
                 ?.apply {
                     baseColor = backgroundColor
                     pageColor = backgroundColor
