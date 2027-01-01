@@ -113,6 +113,79 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         }
     }
 
+    override fun hasOverlappingRendering(): Boolean = !cheapFade
+
+    /**
+     * null = tone follows the app theme (light mode -> dark ink, dark mode -> light ink).
+     * a colour = the page behind this pill is painted with it (artist / album pages), so the tone
+     * is decided from that colour directly, up front. Nothing is measured from the screen.
+     */
+    var pageColor: Int? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            syncTone(force = true)
+            invalidate()
+        }
+
+    /**
+     * true = when [pageColor] is not set, this layer takes the colour of the page that is
+     * currently open (see [setPage]) if that page is painted from an image (artist / album).
+     * Used by the shared pieces that sit over every page: bottom bar, mini player, popup menus.
+     */
+    var followsPage = false
+        set(value) {
+            if (field == value) return
+            field = value
+            syncTone(force = true)
+            invalidate()
+        }
+
+    private var seenPageVersion = -1
+
+    /** true once the tone (light or dark ink) has been decided at least once */
+    var sampled = false
+        private set
+
+    /** true when the pill sits over a bright page: its content should then be dark */
+    var onLight = false
+        private set
+
+    /**
+     * 0 = over a dark page (light ink), 1 = over a bright page (dark ink). It glides between the
+     * two instead of jumping, so the content never flashes from one colour to the other.
+     */
+    var lightness = 0f
+        private set
+
+    /** the ink to use over this glass right now, or null until the first measurement */
+    val inkColor: Int?
+        get() = if (!sampled) null else ColorUtils.blendARGB(Color.WHITE, DARK_INK, lightness)
+
+    /** called on every step of the glide (used by GlassHelper) */
+    var onToneChanged: ((Float) -> Unit)? = null
+
+    /** called on every step of the glide (used by the activity for the mini player) */
+    var onToneExtra: ((Float) -> Unit)? = null
+
+    private var toneAnimator: ValueAnimator? = null
+
+    private var lastSample = 0L
+
+    private var node: RenderNode? = null
+    /** the blurred result kept as one texture, for glass that draws it many times */
+    private var flatNode: RenderNode? = null
+    private var effect: RenderEffect? = null
+    private var effectSigma = -1f
+    private var effectSaturation = -1f
+    private var effectMode: Shader.TileMode? = null
+    private val here = IntArray(2)
+    private val there = IntArray(2)
+
+    init {
+        setWillNotDraw(false)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
