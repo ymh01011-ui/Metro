@@ -59,10 +59,7 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
     private val handler = sharedHandler
 
     // GL thread only
-    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-    private var program = 0
     private var texture = 0
     @Volatile
     private var input: SurfaceTexture? = null
@@ -155,36 +152,12 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
 
     private fun start(output: SurfaceTexture) {
         stop()
-        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-        val version = IntArray(2)
-        check(EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) { "eglInitialize" }
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val count = IntArray(1)
-        val wanted = intArrayOf(
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_NONE
-        )
-        check(EGL14.eglChooseConfig(eglDisplay, wanted, 0, configs, 0, 1, count, 0) && count[0] > 0) {
-            "eglChooseConfig"
-        }
-        eglContext = EGL14.eglCreateContext(
-            eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT,
-            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
-        )
+        val shared = shared ?: Shared.create().also { shared = it }
         eglSurface = EGL14.eglCreateWindowSurface(
-            eglDisplay, configs[0], output, intArrayOf(EGL14.EGL_NONE), 0
+            shared.display, shared.config, output, intArrayOf(EGL14.EGL_NONE), 0
         )
-        check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) { "eglMakeCurrent" }
-
-        program = GLES20.glCreateProgram()
-        GLES20.glAttachShader(program, compile(GLES20.GL_VERTEX_SHADER, VERTEX))
-        GLES20.glAttachShader(program, compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT))
-        GLES20.glLinkProgram(program)
-        val linked = IntArray(1)
-        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
-        check(linked[0] != 0) { GLES20.glGetProgramInfoLog(program) }
+        check(current()) { "eglMakeCurrent" }
+        if (shared.program == 0) shared.program = link()
 
         val names = IntArray(1)
         GLES20.glGenTextures(1, names, 0)
@@ -216,18 +189,10 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         post { (parent as? android.view.View)?.invalidate() }
     }
 
-    private fun compile(type: Int, source: String): Int {
-        val shader = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(shader, source)
-        GLES20.glCompileShader(shader)
-        val ok = IntArray(1)
-        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0)
-        check(ok[0] != 0) { GLES20.glGetShaderInfoLog(shader) }
-        return shader
-    }
-
     private fun render() {
-        if (!hasInput || eglSurface == EGL14.EGL_NO_SURFACE || !current()) return
+        val shared = shared ?: return
+        if (!hasInput || !current()) return
+        val program = shared.program
         GLES20.glViewport(0, 0, outputWidth, outputHeight)
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -254,11 +219,14 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         GLES20.glEnableVertexAttribArray(position)
         GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        EGL14.eglSwapBuffers(shared.display, eglSurface)
     }
 
-    private fun current() = eglSurface != EGL14.EGL_NO_SURFACE &&
-        EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+    private fun current(): Boolean {
+        val shared = shared ?: return false
+        return eglSurface != EGL14.EGL_NO_SURFACE &&
+            EGL14.eglMakeCurrent(shared.display, eglSurface, eglSurface, shared.context)
+    }
 
     private fun stop() {
         surface?.release()
@@ -266,21 +234,76 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
         input?.release()
         input = null
         hasInput = false
-        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-            EGL14.eglMakeCurrent(
-                eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
-            )
-            if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
-            if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
-        }
-        eglDisplay = EGL14.EGL_NO_DISPLAY
+        val shared = shared ?: return
+        if (eglSurface == EGL14.EGL_NO_SURFACE) return
+        if (current()) GLES20.glDeleteTextures(1, intArrayOf(texture), 0)
+        EGL14.eglMakeCurrent(
+            shared.display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+        )
+        EGL14.eglDestroySurface(shared.display, eglSurface)
         eglSurface = EGL14.EGL_NO_SURFACE
-        eglContext = EGL14.EGL_NO_CONTEXT
+    }
+
+    /** what every glass shares: setting these up again for each one stalls a page opening */
+    private class Shared(
+        val display: EGLDisplay, val config: EGLConfig?, val context: EGLContext
+    ) {
+        var program = 0
+
+        companion object {
+            fun create(): Shared {
+                val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                val version = IntArray(2)
+                check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize" }
+                val configs = arrayOfNulls<EGLConfig>(1)
+                val count = IntArray(1)
+                val wanted = intArrayOf(
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_NONE
+                )
+                check(
+                    EGL14.eglChooseConfig(display, wanted, 0, configs, 0, 1, count, 0) &&
+                        count[0] > 0
+                ) { "eglChooseConfig" }
+                val context = EGL14.eglCreateContext(
+                    display, configs[0], EGL14.EGL_NO_CONTEXT,
+                    intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+                )
+                check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext" }
+                return Shared(display, configs[0], context)
+            }
+        }
     }
 
     private companion object {
         val sharedHandler by lazy {
             Handler(HandlerThread("metro-glass-gl").apply { start() }.looper)
+        }
+
+        /** GL thread only */
+        private var shared: Shared? = null
+
+        private fun link(): Int {
+            val program = GLES20.glCreateProgram()
+            GLES20.glAttachShader(program, compile(GLES20.GL_VERTEX_SHADER, VERTEX))
+            GLES20.glAttachShader(program, compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT))
+            GLES20.glLinkProgram(program)
+            val linked = IntArray(1)
+            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
+            check(linked[0] != 0) { GLES20.glGetProgramInfoLog(program) }
+            return program
+        }
+
+        private fun compile(type: Int, source: String): Int {
+            val shader = GLES20.glCreateShader(type)
+            GLES20.glShaderSource(shader, source)
+            GLES20.glCompileShader(shader)
+            val ok = IntArray(1)
+            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0)
+            check(ok[0] != 0) { GLES20.glGetShaderInfoLog(shader) }
+            return shader
         }
 
         val quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()

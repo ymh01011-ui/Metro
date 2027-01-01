@@ -94,6 +94,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
     /** the GL picture is on screen, edges included */
     private var glShowing = false
     private var glCount = 0
+    private var attachedAt = 0L
     private val region = Rect()
     private val other = Rect()
 
@@ -309,6 +310,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        attachedAt = SystemClock.uptimeMillis()
         viewTreeObserver.addOnScrollChangedListener(scrollListener)
         viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
         viewTreeObserver.addOnPreDrawListener(moveListener)
@@ -459,9 +461,23 @@ class GlassLayer(context: Context) : FrameLayout(context) {
             hideGl()
             return false
         }
+        // Starting a new GL surface costs a few frames, so it waits for the page to finish
+        // sliding in, and the pills of a page take turns. Blur and rim show meanwhile.
+        if (gl == null) {
+            val now = SystemClock.uptimeMillis()
+            val wait = maxOf(attachedAt + START_DELAY_MS, lastStarted + START_GAP_MS) - now
+            if (wait > 0) {
+                postInvalidateDelayed(wait)
+                return false
+            }
+            lastStarted = now
+        }
         val view = gl ?: run {
-            PreferenceUtil.glassGlStarting = true
-            glStartedThisRun = true
+            // saved to disk before GL starts, which is slow, so only the first time in a run
+            if (!glStartedThisRun) {
+                PreferenceUtil.glassGlStarting = true
+                glStartedThisRun = true
+            }
             GlassGlView(context) {
                 glBroken = true
                 PreferenceUtil.glassGlStarting = false
@@ -517,7 +533,9 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         }
         if (!view.capture(wrapper, glFrame)) return false
 
-        if (++glCount == 4) postDelayed({ PreferenceUtil.glassGlStarting = false }, 3000)
+        if (++glCount == 4 && PreferenceUtil.glassGlStarting) {
+            postDelayed({ PreferenceUtil.glassGlStarting = false }, 3000)
+        }
         // the first frames stay covered by the plain blur until OpenGL has shown something
         if (glCount <= 3) return false
         view.alpha = 1f
@@ -620,6 +638,9 @@ class GlassLayer(context: Context) : FrameLayout(context) {
 
 
         private var glStartedThisRun = false
+        private var lastStarted = 0L
+        private const val START_DELAY_MS = 450L
+        private const val START_GAP_MS = 120L
         private var glCrashed = false
         private const val HIDDEN = 0.004f
 
