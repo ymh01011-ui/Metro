@@ -29,10 +29,10 @@ import kotlin.math.ceil
 class GlassPreset(val colour: Int, val frost: Int, val film: Int, val darkness: Int) {
     companion object {
         /** popup menus, dialogs and sheets */
-        val POPUP = GlassPreset(colour = 50, frost = 25, film = 50, darkness = 15)
+        val POPUP = GlassPreset(colour = 50, frost = 25, film = 20, darkness = 15)
 
         /** the round buttons and the text card of the artist and album pages */
-        val PAGE = GlassPreset(colour = 50, frost = 0, film = 50, darkness = 10)
+        val PAGE = GlassPreset(colour = 50, frost = 0, film = 20, darkness = 10)
     }
 }
 
