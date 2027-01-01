@@ -294,8 +294,8 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
             void main() { gl_Position = vec4(position, 0.0, 1.0); }
         """
 
-        // Refraction and the place of the highlights follow Liquid Glass Studio (MIT, Charles
-        // Yin), the body of the edge follows Liquid-Glass-Android (MIT, pandadog).
+        // Refraction follows Liquid Glass Studio (MIT, Charles
+        // Yin), the lit edge follows Liquid-Glass-Android (MIT, pandadog).
         const val FRAGMENT = """
             #extension GL_OES_EGL_image_external : require
             precision highp float;
@@ -339,19 +339,17 @@ class GlassGlView(context: Context, private val onFailed: () -> Unit) :
                 );
                 colour = mix(colour, film.rgb, film.a);
 
-                // the light: strongest on the top edge, then the bottom one
+                // the light comes from the top left and shows again on the far side
                 float d = max(inside, 0.0) / density;
-                float lit = normal.y * normal.y * (normal.y < 0.0 ? 1.0 : 0.8);
-                float shade = pow(clamp(1.0 - d / 14.0, 0.0, 1.0), 1.5);
-                colour *= 1.0 - shade *
-                    (0.10 + 0.16 * max(normal.y, 0.0) + 0.08 * abs(normal.x));
-                float fresnel = pow(clamp(1.2 - d * 0.185, 0.0, 1.0), 5.0);
-                colour = mix(colour, vec3(1.0), fresnel * (0.04 + 0.1 * lit));
+                float facing = dot(normal, vec2(-0.7071, -0.7071));
+                float near = pow(max(facing, 0.0), 4.5);
+                float far = pow(max(-facing, 0.0), 4.5);
                 float hair = clamp(1.0 - abs(d - 1.0) / 1.6, 0.0, 1.0);
                 float glow = clamp((d - 1.0) / 2.0, 0.0, 1.0) *
-                    pow(clamp(1.0 - (d - 3.0) / 7.0, 0.0, 1.0), 1.5);
-                colour += hair * (0.10 + 0.75 * lit) + glow * 0.16 * lit;
-                colour *= 1.0 - (1.0 - smoothstep(0.4, 1.4, d)) * 0.45 * (1.0 - lit) * abs(normal.x);
+                    pow(clamp(1.0 - (d - 3.0) / 6.0, 0.0, 1.0), 1.5);
+                colour += hair * (0.06 + 0.75 * (near + far)) + glow * 0.14 * near;
+                float shade = pow(clamp(1.0 - d / 14.0, 0.0, 1.0), 1.5) * max(-facing, 0.0);
+                colour *= 1.0 - 0.18 * shade * (1.0 - hair);
                 gl_FragColor = vec4(colour, 1.0);
             }
         """

@@ -2,15 +2,18 @@ package code.name.monkey.retromusic.views
 
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
-import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
 
 /**
  * The "solid piece of glass" look of a pill: near the rim the glass bends what is under it, and
@@ -83,42 +86,55 @@ object GlassRefraction {
     }
 
     /**
-     * The lit edge of the glass for when [GlassGlView] is not drawing (which does it in its
-     * shader): bright along the top and the bottom, with a soft glow inside.
+     * The hairline along the edge, lit from 45 degrees: full on the top left and bottom right
+     * corners, gone on the two others.
      */
-    class Edges {
-        private val rect = RectF()
-        private val hair = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private var shadedHeight = 0f
-
-        fun draw(canvas: Canvas, width: Int, height: Int, radius: Float, density: Float) {
-            if (shadedHeight != height.toFloat()) {
-                shadedHeight = height.toFloat()
-                hair.shader = shade(215, 28, 175)
-                glow.shader = shade(40, 0, 32)
-            }
-            ring(canvas, width, height, radius, 3f * density, 4f * density, glow)
-            ring(canvas, width, height, radius, 0.9f * density, 1.4f * density, hair)
+    class Rim {
+        private val oval = RectF()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
         }
 
-        private fun shade(top: Int, side: Int, bottom: Int) = LinearGradient(
-            0f, 0f, 0f, shadedHeight,
-            intArrayOf(white(top), white(side), white(side), white(bottom)),
-            floatArrayOf(0f, 0.35f, 0.65f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        fun draw(canvas: Canvas, width: Int, height: Int, radius: Float, density: Float) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val r = radius
+            // half of the stroke falls outside the outline and is clipped away
+            paint.strokeWidth = 1.3f * density
+            paint.color = light(270f)
+            if (w > 2 * r) {
+                canvas.drawLine(r, 0f, w - r, 0f, paint)
+                canvas.drawLine(r, h, w - r, h, paint)
+            }
+            paint.color = light(180f)
+            if (h > 2 * r) {
+                canvas.drawLine(0f, r, 0f, h - r, paint)
+                canvas.drawLine(w, r, w, h - r, paint)
+            }
+            corner(canvas, r, r, r, 180f)
+            corner(canvas, w - r, r, r, 270f)
+            corner(canvas, w - r, h - r, r, 0f)
+            corner(canvas, r, h - r, r, 90f)
+        }
 
-        private fun white(alpha: Int) = Color.argb(alpha, 255, 255, 255)
+        private fun corner(canvas: Canvas, cx: Float, cy: Float, r: Float, from: Float) {
+            oval.set(cx - r, cy - r, cx + r, cy + r)
+            val sweep = 90f / SEGMENTS
+            for (i in 0 until SEGMENTS) {
+                paint.color = light(from + (i + 0.5f) * sweep)
+                canvas.drawArc(oval, from + i * sweep, sweep, false, paint)
+            }
+        }
 
-        private fun ring(
-            canvas: Canvas, width: Int, height: Int, radius: Float,
-            inset: Float, stroke: Float, paint: Paint,
-        ) {
-            paint.strokeWidth = stroke
-            rect.set(inset, inset, width - inset, height - inset)
-            val r = (radius - inset).coerceAtLeast(0f)
-            canvas.drawRoundRect(rect, r, r, paint)
+        private fun light(normalDegrees: Float): Int {
+            // bright at the top left and the bottom right, faint everywhere else
+            val strength = abs(cos(Math.toRadians(normalDegrees - 45.0))).pow(4.5)
+            return Color.argb((15 + 190 * strength).toInt(), 255, 255, 255)
+        }
+
+        private companion object {
+            const val SEGMENTS = 8
         }
     }
 

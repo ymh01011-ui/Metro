@@ -84,7 +84,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
 
     private var lens: Any? = null
     private var lensFailed = false
-    private val edges = GlassRefraction.Edges()
+    private val rim = GlassRefraction.Rim()
 
     // Android 12 bends with OpenGL, see GlassGlView
     private var gl: GlassGlView? = null
@@ -106,7 +106,7 @@ class GlassLayer(context: Context) : FrameLayout(context) {
         super.dispatchDraw(canvas)
         // above the tint, so the light stays crisp
         if (bends && !glShowing && width > 0 && height > 0) {
-            edges.draw(
+            rim.draw(
                 canvas, width, height, GlassRefraction.cornerOf(this),
                 resources.displayMetrics.density
             )
