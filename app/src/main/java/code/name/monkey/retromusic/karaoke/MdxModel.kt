@@ -3,6 +3,7 @@ package code.name.monkey.retromusic.karaoke
 import android.util.Log
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.GpuDelegate
+import org.tensorflow.lite.gpu.GpuDelegateFactory
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -41,7 +42,11 @@ class MdxModel private constructor(private val engine: Engine, val usesGpu: Bool
     override fun close() = engine.close()
 
     /** The pieces and the buffers that carry one's output to the next. */
-    private class Engine(files: List<File>, gpu: Boolean) : AutoCloseable {
+    internal class Engine(
+        files: List<File>,
+        gpu: Boolean,
+        gpuOptions: GpuDelegateFactory.Options? = null,
+    ) : AutoCloseable {
         private val delegates = ArrayList<GpuDelegate>()
         private val pieces = ArrayList<Interpreter>()
         private val buffers = HashMap<String, ByteBuffer>()
@@ -50,7 +55,10 @@ class MdxModel private constructor(private val engine: Engine, val usesGpu: Bool
             try {
                 files.forEach { file ->
                     val options = Interpreter.Options()
-                    if (gpu) options.addDelegate(GpuDelegate().also { delegates.add(it) })
+                    if (gpu) {
+                        val delegate = gpuOptions?.let { GpuDelegate(it) } ?: GpuDelegate()
+                        options.addDelegate(delegate.also { delegates.add(it) })
+                    }
                     else options.setNumThreads(THREADS)
                     pieces.add(Interpreter(file, options))
                 }
@@ -100,7 +108,7 @@ class MdxModel private constructor(private val engine: Engine, val usesGpu: Bool
         @Volatile var gpuNote = ""
         private const val BINS = VocalRemover.BINS
         private const val BLOCK = 96
-        private const val SIZE = 4 * BINS * BLOCK
+        internal const val SIZE = 4 * BINS * BLOCK
         private const val THREADS = 4
         private const val PAUSE_MS = 8L
 

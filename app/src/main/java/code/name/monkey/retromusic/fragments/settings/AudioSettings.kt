@@ -16,6 +16,7 @@ package code.name.monkey.retromusic.fragments.settings
 
 import code.name.monkey.retromusic.helper.MusicPlayerRemote
 import code.name.monkey.retromusic.karaoke.Karaoke
+import code.name.monkey.retromusic.karaoke.KaraokeDiagnostics
 import code.name.monkey.retromusic.karaoke.KaraokeModel
 import android.Manifest.permission.BLUETOOTH_CONNECT
 import android.content.Intent
@@ -67,6 +68,10 @@ class AudioSettings : AbsSettingsFragment() {
             val wasOn = service != null && Karaoke.isOn(MusicPlayerRemote.currentSong)
             Karaoke.modelChanged()
             if (wasOn) view?.post { service?.reloadCurrentSource() }
+            true
+        }
+        findPreference<Preference>("karaoke_diagnostics")?.setOnPreferenceClickListener {
+            KaraokeDiagnostics.show(requireContext())
             true
         }
         eqPreference?.setOnPreferenceClickListener {

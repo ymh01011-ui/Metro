@@ -88,5 +88,10 @@
         android:positiveButtonText="@null"
         android:summary="@string/pref_summary_karaoke_sync"
         android:title="@string/pref_title_karaoke_sync" />
+    <code.name.monkey.appthemehelper.common.prefs.supportv7.ATEPreference
+        android:layout="@layout/list_item_view"
+        android:key="karaoke_diagnostics"
+        android:summary="@string/pref_summary_karaoke_diagnostics"
+        android:title="@string/pref_title_karaoke_diagnostics" />
 
 </androidx.preference.PreferenceScreen>
