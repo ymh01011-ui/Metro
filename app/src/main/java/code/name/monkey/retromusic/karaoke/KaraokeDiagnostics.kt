@@ -136,7 +136,7 @@ object KaraokeDiagnostics {
         line(file, "CPU: " + speed(started))
 
         val trials = listOf<Pair<String, () -> GpuDelegateFactory.Options?>>(
-            "default (what the app uses)" to { null },
+            "TensorFlow Lite's own default" to { null },
             "OpenCL, full precision" to { options(GpuBackend.OPENCL, false) },
             "OpenCL, half precision" to { options(GpuBackend.OPENCL, true) },
             "OpenGL, full precision" to { options(GpuBackend.OPENGL, false) },
@@ -145,6 +145,8 @@ object KaraokeDiagnostics {
         for ((index, trial) in trials.withIndex()) {
             val (name, make) = trial
             line(file, "\n== GPU ${index + 1}/${trials.size}: $name ==")
+            // free the last trial's buffers before asking for new ones
+            System.gc()
             val marker = "BEGIN trial $index ${System.nanoTime()}"
             Log.i(TAG, marker)
             var engine: MdxModel.Engine? = null
@@ -257,7 +259,8 @@ object KaraokeDiagnostics {
             .redirectErrorStream(true).start()
         val lines = process.inputStream.bufferedReader().use { it.readLines() }
         val from = lines.indexOfLast { marker in it }
-        lines.drop(from + 1).filter { about.containsMatchIn(it) }.takeLast(40)
+        lines.drop(from + 1)
+            .filter { about.containsMatchIn(it) && "OpenGLRenderer" !in it }.takeLast(40)
             .joinToString("\n").ifEmpty { "(nothing)" }
     }
 }

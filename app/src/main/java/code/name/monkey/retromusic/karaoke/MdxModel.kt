@@ -15,7 +15,14 @@ import kotlin.math.abs
  * into. Runs on the GPU when it gives the same answer as the processor,
  * otherwise on the processor, which is several times slower.
  */
-class MdxModel private constructor(private val engine: Engine, val usesGpu: Boolean) : Separator {
+class MdxModel private constructor(
+    private val engine: Engine,
+    val usesGpu: Boolean,
+    private val blockSeconds: Double,
+) : Separator {
+
+    /** Whether the GPU separates a block faster than the block plays. */
+    val keepsUp: Boolean get() = usesGpu && blockSeconds < 88 * VocalRemover.HOP / 44_100.0 / 1.1
 
     override val nFft = 6144
     override val core = 88
@@ -125,18 +132,28 @@ class MdxModel private constructor(private val engine: Engine, val usesGpu: Bool
         /** Must be called on the thread that will run the model (a GPU rule). */
         fun load(files: List<File>): MdxModel {
             val gpu = tryGpu(files)
-            return MdxModel(gpu ?: Engine(files, gpu = false), gpu != null)
+            return MdxModel(gpu?.first ?: Engine(files, gpu = false), gpu != null, gpu?.second ?: 0.0)
         }
 
-        /** The GPU, only if it agrees with the processor on a test block. */
-        private fun tryGpu(files: List<File>): Engine? {
+        /**
+         * In half precision (TensorFlow Lite's default) the answer comes out several percent off
+         * and is turned down below, so the GPU is asked for full precision.
+         */
+        private fun gpuOptions() =
+            GpuDelegateFactory.Options().apply { setPrecisionLossAllowed(false) }
+
+        /**
+         * The GPU, only if it agrees with the processor on a test block, with the seconds it
+         * takes for one block.
+         */
+        private fun tryGpu(files: List<File>): Pair<Engine, Double>? {
             var engine: Engine? = null
             return try {
                 val probe = FloatArray(SIZE) { ((it * 7919) % 1000) / 500f - 1f }
                 val expected = FloatArray(SIZE)
                 Engine(files, gpu = false).use { it.run(probe, expected) }
                 val got = FloatArray(SIZE)
-                engine = Engine(files, gpu = true)
+                engine = Engine(files, gpu = true, gpuOptions = gpuOptions())
                 engine.run(probe, got)
                 var error = 0.0
                 var energy = 0.0
@@ -151,7 +168,17 @@ class MdxModel private constructor(private val engine: Engine, val usesGpu: Bool
                 Log.i(TAG, "GPU differs by $relative (rms)")
                 gpuNote = String.format(java.util.Locale.US, "GPU differs by %.1f%%", relative * 100)
                 // Written so that NaN fails too.
-                if (relative <= 0.05) engine else null.also { engine.close() }
+                if (relative <= 0.05) {
+                    // the first run also built the GPU's programs, so time another one
+                    val started = System.nanoTime()
+                    engine.run(probe, got)
+                    val seconds = (System.nanoTime() - started) / 1e9
+                    gpuNote += String.format(java.util.Locale.US, ", %.1fs a block", seconds)
+                    engine to seconds
+                } else {
+                    engine.close()
+                    null
+                }
             } catch (e: Throwable) {
                 Log.w(TAG, "no GPU for karaoke", e)
                 gpuNote = "GPU failed: " + (e.message ?: e.javaClass.simpleName).take(70)

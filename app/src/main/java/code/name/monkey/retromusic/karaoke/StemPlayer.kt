@@ -77,12 +77,13 @@ class StemPlayer(context: Context) : LocalPlayback(context) {
             val files = chosen.fetch(context, { if (cancelled()) throw java.util.concurrent.CancellationException() }) {}
             LiveSource(context, song.uri) {
                 var model = chosen.load(files)
-                if (model is MdxModel && !model.usesGpu) {
-                    // On the processor the big model is far slower than the music: use the light one.
+                if (model is MdxModel && !model.keepsUp) {
+                    // Slower than the music the big model would stutter: use the light one.
+                    val why = MdxModel.gpuNote
                     model.close()
                     main.post {
                         android.widget.Toast.makeText(
-                            context, "GPU not available for the big model; using the light one", android.widget.Toast.LENGTH_LONG
+                            context, "Using the light model. Big one: $why", android.widget.Toast.LENGTH_LONG
                         ).show()
                     }
                     model = KaraokeModel.LIGHT.open(context, {}) {}

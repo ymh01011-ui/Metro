@@ -34,6 +34,7 @@
         tools:targetApi="s" />
 
     <application
+        android:largeHeap="true"
         android:name=".App"
         android:allowBackup="@bool/allowBackup"
         android:appCategory="audio"
