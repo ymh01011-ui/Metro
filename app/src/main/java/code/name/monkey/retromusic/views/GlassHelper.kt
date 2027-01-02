@@ -2,15 +2,7 @@ package code.name.monkey.retromusic.views
 
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorFilter
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.PixelFormat
-import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Outline
 import android.graphics.drawable.Drawable
 import android.graphics.Typeface
@@ -42,7 +34,6 @@ import java.util.WeakHashMap
 object GlassHelper {
     const val TAG_LAYER = "metro_glass_layer"
     private const val TAG_TINT = "metro_glass_tint"
-    private const val TAG_EDGE = "metro_glass_edge"
     private const val TAG_ICON = "metro_glass_icon"
 
     // share of the normal white veil the search bar gets (1f = same as the bottom bar).
@@ -83,8 +74,8 @@ object GlassHelper {
      */
     fun setCornerOverride(layer: View, px: Float?) {
         if (px == null) cornerOverrides.remove(layer) else cornerOverrides[layer] = px
-        (layer.findViewWithTag<View>(TAG_EDGE)?.background as? RimDrawable)?.setCorner(px ?: -1f)
         layer.invalidateOutline()
+        layer.invalidate()
     }
 
     /** Re-reads the settings for the pill of [host]. */
@@ -231,9 +222,7 @@ object GlassHelper {
                 outline.alpha = 1f
             }
         }
-        layer.findViewWithTag<View>(TAG_EDGE)?.background =
-            RimDrawable(0.75f * context.resources.displayMetrics.density, corner)
-        style(layer) // re-applies the rim tone to the new rounded rim
+        layer.invalidate()
         return layer
     }
 
@@ -268,12 +257,7 @@ object GlassHelper {
         val tintView = View(context)
         tintView.tag = TAG_TINT
         tintView.layoutParams = FrameLayout.LayoutParams(match, match)
-        val edgeView = View(context)
-        edgeView.tag = TAG_EDGE
-        edgeView.layoutParams = FrameLayout.LayoutParams(match, match)
-        edgeView.background = RimDrawable(0.75f * density, corner)
         layer.addView(tintView)
-        layer.addView(edgeView)
 
         layer.backdrop = backdrop
         layer.baseColor = MaterialColors.getColor(context, android.R.attr.colorBackground, Color.BLACK)
@@ -323,12 +307,7 @@ object GlassHelper {
         tintView.tag = TAG_TINT
         tintView.layoutParams = FrameLayout.LayoutParams(match, match)
 
-        val edgeView = View(context)
-        edgeView.tag = TAG_EDGE
-        edgeView.layoutParams = FrameLayout.LayoutParams(match, match)
-
         layer.addView(tintView)
-        layer.addView(edgeView)
         host.addView(layer, 0)
         layer.backdrop = blurRoot
         layer.onToneChanged = { applyTone(layer) }
@@ -359,13 +338,7 @@ object GlassHelper {
         val liveBlur = material != "fastest" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         layer.live = liveBlur
 
-        // Rim light: a thin translucent outline around the pill
-        layer.findViewWithTag<View>(TAG_EDGE)?.let { edge ->
-            // a bent pill draws its own rim
-            edge.visibility =
-                if (material == "quality" && !layer.bends) View.VISIBLE else View.GONE
-            if (edge.background !is RimDrawable) edge.background = RimDrawable(0.75f * density)
-        }
+        layer.edged = material == "quality"
 
         if (liveBlur) {
             layer.setBackgroundColor(Color.TRANSPARENT)
@@ -390,14 +363,13 @@ object GlassHelper {
         layer.invalidate()
     }
 
-    /** The rim follows the page behind the pill: dark variant on dark, light variant on bright. */
+    /** The icon of the folded pill follows the page behind it: light on dark, dark on bright. */
     private fun applyTone(layer: GlassLayer) {
         val surface = MaterialColors.getColor(
             layer.context, com.google.android.material.R.attr.colorSurface, Color.BLACK
         )
         val themeLight = ColorUtils.calculateLuminance(surface) >= 0.5
         val tone = if (layer.sampled) layer.lightness else if (themeLight) 1f else 0f
-        (layer.findViewWithTag<View>(TAG_EDGE)?.background as? RimDrawable)?.setTone(tone)
         // the icon shown in the folded pill: the same ink as the text of the mini player
         layer.findViewWithTag<ImageView>(TAG_ICON)?.imageTintList = ColorStateList.valueOf(
             iconInk ?: ColorUtils.blendARGB(Color.WHITE, GlassLayer.DARK_INK, tone)
@@ -806,130 +778,4 @@ object GlassHelper {
             mini.translationY = 0f
         }
     }
-}
-
-/**
- * The edge of a glass pill: a faint vertical sheen over the whole pill, a soft inner glow and a
- * thin rim that is bright on top, dim in the middle and lit again at the bottom (light catching
- * the glass). [setTone] glides it between the variant for dark pages (0) and bright pages (1).
- */
-/** overall opacity of the rim */
-private const val RIM_OPACITY = 0.75f
-
-private class RimDrawable(
-    private val strokePx: Float,
-    private var cornerPx: Float = -1f,
-) : Drawable() {
-    private var tone = 0f
-    private val sheen = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = strokePx * 1.25f
-    }
-    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = strokePx
-    }
-    private val rect = RectF()
-
-    fun setCorner(px: Float) {
-        if (px == cornerPx) return
-        cornerPx = px
-        invalidateSelf()
-    }
-
-    fun setTone(value: Float) {
-        if (value == tone) return
-        tone = value
-        rebuild()
-        invalidateSelf()
-    }
-
-    private fun mix(dark: Int, light: Int) = ColorUtils.blendARGB(dark, light, tone)
-
-    /** a bit see-through, so the rim never looks like a hard white or black line */
-    private fun a(color: Int, alpha: Int) =
-        ColorUtils.setAlphaComponent(color, (alpha * RIM_OPACITY).toInt())
-
-    private fun rebuild() {
-        val b = bounds
-        if (b.isEmpty) return
-        val top = b.top.toFloat()
-        val bottom = b.bottom.toFloat()
-        val white = Color.WHITE
-        val black = Color.BLACK
-        sheen.shader = LinearGradient(
-            0f, top, 0f, bottom,
-            intArrayOf(
-                mix(a(white, 20), a(white, 45)),
-                a(white, 0),
-                mix(a(black, 26), a(black, 10))
-            ),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        val middle = mix(a(white, 28), a(black, 20))
-        rim.shader = LinearGradient(
-            0f, top, 0f, bottom,
-            intArrayOf(
-                mix(a(white, 150), a(white, 220)),
-                middle,
-                middle,
-                mix(a(white, 60), a(black, 45))
-            ),
-            floatArrayOf(0f, 0.4f, 0.6f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        glow.shader = LinearGradient(
-            0f, top, 0f, bottom,
-            intArrayOf(
-                mix(a(white, 24), a(white, 50)),
-                a(white, 0),
-                mix(a(white, 12), a(white, 0))
-            ),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP
-        )
-    }
-
-    override fun onBoundsChange(bounds: Rect) {
-        rebuild()
-    }
-
-    override fun draw(canvas: Canvas) {
-        val b = bounds
-        if (b.isEmpty) return
-        val radius = if (cornerPx > 0f) minOf(cornerPx, minOf(b.width(), b.height()) / 2f)
-        else minOf(b.width(), b.height()) / 2f
-
-        rect.set(b)
-        canvas.drawRoundRect(rect, radius, radius, sheen)
-
-        val glowInset = strokePx * 1.5f
-        rect.set(b)
-        rect.inset(glowInset, glowInset)
-        canvas.drawRoundRect(rect, radius - glowInset, radius - glowInset, glow)
-
-        val rimInset = strokePx / 2f
-        rect.set(b)
-        rect.inset(rimInset, rimInset)
-        canvas.drawRoundRect(rect, radius - rimInset, radius - rimInset, rim)
-    }
-
-    override fun setAlpha(alpha: Int) {
-        sheen.alpha = alpha
-        glow.alpha = alpha
-        rim.alpha = alpha
-        invalidateSelf()
-    }
-
-    override fun setColorFilter(colorFilter: ColorFilter?) {
-        sheen.colorFilter = colorFilter
-        glow.colorFilter = colorFilter
-        rim.colorFilter = colorFilter
-        invalidateSelf()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

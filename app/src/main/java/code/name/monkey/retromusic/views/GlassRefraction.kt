@@ -1,23 +1,24 @@
 package code.name.monkey.retromusic.views
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.RectF
+import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
+import android.util.LruCache
 import androidx.annotation.RequiresApi
 import kotlin.math.abs
-import kotlin.math.cos
+import kotlin.math.ceil
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
  * The "solid piece of glass" look of a pill: near the rim the glass bends what is under it, and
- * a hairline lit from 45 degrees draws the edge.
+ * an edge lit from the top left gives it body.
  *
  * The bend follows the lens of Kyant0/backdrop (Apache 2.0, https://github.com/Kyant0/backdrop):
  * a quarter circle profile that reads from further inside the pill, leaning towards its centre.
@@ -86,55 +87,94 @@ object GlassRefraction {
     }
 
     /**
-     * The hairline along the edge, lit from 45 degrees: full on the top left and bottom right
-     * corners, gone on the two others.
+     * The 3D edge for glass that [GlassGlView] is not drawing: the same lighting as its shader,
+     * computed once into a small square and stretched over the glass like a nine-patch. Keep the
+     * two in step.
      */
-    class Rim {
-        private val oval = RectF()
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
-        }
+    class Edges {
+        private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val from = Rect()
+        private val to = Rect()
 
         fun draw(canvas: Canvas, width: Int, height: Int, radius: Float, density: Float) {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val r = radius
-            // half of the stroke falls outside the outline and is clipped away
-            paint.strokeWidth = 1.3f * density
-            paint.color = light(270f)
-            if (w > 2 * r) {
-                canvas.drawLine(r, 0f, w - r, 0f, paint)
-                canvas.drawLine(r, h, w - r, h, paint)
+            if (width <= 0 || height <= 0) return
+            val corner = ceil(maxOf(radius, REACH_DP * density)).toInt()
+            val picture = picture(corner, radius, density)
+            val x = minOf(corner, width / 2)
+            val y = minOf(corner, height / 2)
+            val size = picture.width
+            // corners as they are, the row and column between them stretched
+            val sourceX = intArrayOf(0, x, corner, corner + 1, size - x, size)
+            val sourceY = intArrayOf(0, y, corner, corner + 1, size - y, size)
+            val targetX = intArrayOf(0, x, x, width - x, width - x, width)
+            val targetY = intArrayOf(0, y, y, height - y, height - y, height)
+            for (row in 0..4 step 2) {
+                for (column in 0..4 step 2) {
+                    from.set(sourceX[column], sourceY[row], sourceX[column + 1], sourceY[row + 1])
+                    to.set(targetX[column], targetY[row], targetX[column + 1], targetY[row + 1])
+                    if (!to.isEmpty) canvas.drawBitmap(picture, from, to, paint)
+                }
             }
-            paint.color = light(180f)
-            if (h > 2 * r) {
-                canvas.drawLine(0f, r, 0f, h - r, paint)
-                canvas.drawLine(w, r, w, h - r, paint)
-            }
-            corner(canvas, r, r, r, 180f)
-            corner(canvas, w - r, r, r, 270f)
-            corner(canvas, w - r, h - r, r, 0f)
-            corner(canvas, r, h - r, r, 90f)
-        }
-
-        private fun corner(canvas: Canvas, cx: Float, cy: Float, r: Float, from: Float) {
-            oval.set(cx - r, cy - r, cx + r, cy + r)
-            val sweep = 90f / SEGMENTS
-            for (i in 0 until SEGMENTS) {
-                paint.color = light(from + (i + 0.5f) * sweep)
-                canvas.drawArc(oval, from + i * sweep, sweep, false, paint)
-            }
-        }
-
-        private fun light(normalDegrees: Float): Int {
-            // bright at the top left and the bottom right, faint everywhere else
-            val strength = abs(cos(Math.toRadians(normalDegrees - 45.0))).pow(4.5)
-            return Color.argb((15 + 190 * strength).toInt(), 255, 255, 255)
         }
 
         private companion object {
-            const val SEGMENTS = 8
+            /** how far in from the rim the lighting reaches */
+            const val REACH_DP = 14f
+
+            /** by corner, radius and density: pages reuse a handful of shapes. UI thread only. */
+            private val pictures = LruCache<String, Bitmap>(16)
+
+            fun picture(corner: Int, radius: Float, density: Float): Bitmap {
+                val key = "$corner/$radius/$density"
+                pictures.get(key)?.let { return it }
+                val size = corner * 2 + 1
+                val half = size / 2f
+                val pixels = IntArray(size * size)
+                for (row in 0 until size) {
+                    for (column in 0 until size) {
+                        pixels[row * size + column] = light(
+                            column + 0.5f - half, row + 0.5f - half, half, radius, density
+                        )
+                    }
+                }
+                return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+                    .also { pictures.put(key, it) }
+            }
+
+            /** the colour to lay over the pixel at ([x], [y]) from the centre */
+            fun light(x: Float, y: Float, half: Float, radius: Float, density: Float): Int {
+                val qx = abs(x) - half + radius
+                val qy = abs(y) - half + radius
+                val cx = maxOf(qx, 0f)
+                val cy = maxOf(qy, 0f)
+                val length = sqrt(cx * cx + cy * cy)
+                val d = maxOf(radius - length - minOf(maxOf(qx, qy), 0f), 0f) / density
+                if (d >= REACH_DP) return 0
+                var nx = if (qx > qy) 1f else 0f
+                var ny = 1f - nx
+                if (qx > 0f && qy > 0f) {
+                    nx = cx / length
+                    ny = cy / length
+                }
+                if (x < 0f) nx = -nx
+                if (y < 0f) ny = -ny
+
+                val facing = (nx + ny) * -0.7071f
+                val near = maxOf(facing, 0f).pow(4.5f)
+                val far = maxOf(-facing, 0f).pow(4.5f)
+                val hair = (1f - abs(d - 1f) / 1.6f).coerceIn(0f, 1f)
+                val glow = ((d - 1f) / 2f).coerceIn(0f, 1f) *
+                    (1f - (d - 3f) / 6f).coerceIn(0f, 1f).pow(1.5f)
+                val white = (hair * (0.06f + 0.75f * (near + far)) + glow * 0.14f * near)
+                    .coerceIn(0f, 1f)
+                val shade = 0.18f * (1f - d / REACH_DP).pow(1.5f) *
+                    maxOf(-facing, 0f) * (1f - hair)
+                // white first, then the shade over it, as one colour
+                val alpha = shade + white - shade * white
+                if (alpha <= 0f) return 0
+                val grey = (white * (1f - shade) / alpha * 255f).toInt().coerceIn(0, 255)
+                return Color.argb((alpha * 255f).toInt(), grey, grey, grey)
+            }
         }
     }
 

@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect
@@ -108,7 +109,12 @@ class GlassLayer(context: Context) : FrameLayout(context) {
 
     private var lens: Any? = null
     private var lensFailed = false
-    private val rim = GlassRefraction.Rim()
+    private val edges = GlassRefraction.Edges()
+    private val edgeOutline = Outline()
+    private val edgeRect = Rect()
+
+    /** true = this glass has the 3D edge, whether it bends or not */
+    var edged = false
 
     // Android 12 bends with OpenGL, see GlassGlView
     private var gl: GlassGlView? = null
@@ -122,20 +128,26 @@ class GlassLayer(context: Context) : FrameLayout(context) {
     private val region = Rect()
     private val other = Rect()
 
-    /** true when this pill is drawn as a solid piece of glass (then it has its own rim) */
+    /** true when this pill is drawn as a solid piece of glass */
     val bends: Boolean
         get() = refracts && live && PreferenceUtil.glassRefraction > 0 &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        // above the tint, so the light stays crisp
-        if (bends && !glShowing && width > 0 && height > 0) {
-            rim.draw(
-                canvas, width, height, GlassRefraction.cornerOf(this),
-                resources.displayMetrics.density
-            )
+        // above the tint, so the light stays crisp. OpenGL draws its own.
+        if (!(edged || bends) || glShowing || width <= 0 || height <= 0) return
+        // a sheet's outline reaches below it, to keep its bottom corners off screen
+        var bottom = height
+        edgeOutline.setEmpty()
+        outlineProvider?.getOutline(this, edgeOutline)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && edgeOutline.getRect(edgeRect)) {
+            bottom = maxOf(height, edgeRect.bottom)
         }
+        edges.draw(
+            canvas, width, bottom, GlassRefraction.cornerOf(this),
+            resources.displayMetrics.density
+        )
     }
 
     override fun hasOverlappingRendering(): Boolean = !cheapFade
